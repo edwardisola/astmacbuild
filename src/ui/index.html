@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Asterris</title><link rel="icon" href="logo.png">
+<style>
+:root{--bg:#0e0e12;--panel:#17171e;--line:#262630;--text:#e6e6ee;--dim:#8b8b99;--accent:#a78bfa;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--term:#0a0a0e}
+[data-theme=light]{--bg:#f5f5f5;--panel:#fff;--line:#e4e4e4;--text:#1e1e1e;--dim:#808080;--accent:#0d99ff;--ok:#14ae5c;--warn:#d98200;--bad:#e5391f;--term:#fafafa}
+[data-theme=dusk]{--bg:#1b1730;--panel:#262042;--line:#3a3160;--text:#ece6ff;--dim:#a79ccc;--accent:#8d9bd6;--ok:#7fc8a0;--warn:#d6b36a;--bad:#d9826f;--term:#15112a}
+[data-theme=dust]{--bg:#2a251f;--panel:#352f27;--line:#4a4237;--text:#eadfcc;--dim:#a99a82;--accent:#d9a066;--ok:#9ccf7a;--warn:#e8b64c;--bad:#e07a5f;--term:#221e19}
+*{box-sizing:border-box}html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:13px/1.45 "Segoe UI",system-ui,sans-serif}
+#app{display:flex;height:100%}
+nav{width:200px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:10px;gap:4px}
+nav h1{font-size:15px;margin:2px 4px 10px}
+.tab,button{font:inherit;color:var(--text);background:transparent;border:1px solid transparent;border-radius:6px;padding:6px 10px;cursor:pointer;text-align:left}
+.tab:hover,button:hover{border-color:var(--accent)}.tab.on{background:var(--bg);border-color:var(--line)}
+button.p{background:var(--accent);color:#fff;border-color:var(--accent)}
+main{flex:1;min-width:0;display:none;flex-direction:column}main.on{display:flex}
+.pad{padding:14px;overflow:auto}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}.dim{color:var(--dim)}
+.pill{font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid currentColor}
+.w{padding:8px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer;background:var(--bg)}.w.on{border-color:var(--accent)}
+pre{background:var(--term);border:1px solid var(--line);border-radius:6px;padding:10px;margin:0;white-space:pre-wrap;word-break:break-word;font:12px/1.4 Consolas,monospace;overflow:auto}
+#view{flex:1;min-height:0}
+input,select,textarea{font:inherit;color:var(--text);background:var(--term);border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+.set{display:grid;grid-template-columns:200px 1fr;gap:8px;align-items:center;margin-bottom:8px;max-width:760px}
+nav.col{width:52px}nav.col .lbl,nav.col .tab,nav.col #saved,nav.col .dim{display:none}nav.col h1{flex-direction:column}nav.col #navtog{margin:6px 0 0}#wpane.hid{display:none}
+.themes{display:flex;gap:8px;margin-bottom:16px}.sw{width:90px;padding:10px;border-radius:8px;border:2px solid var(--line);text-align:center;cursor:pointer}.sw.on{border-color:var(--accent)}
+</style></head>
+<script>window.chrome=window.chrome||{};window.chrome.webview=window.asterrisBridge;</script><link rel="stylesheet" href="canvas.css"><body data-x><div id="app">
+<nav id="rail"></nav>
+<div id="stage">
+
+<main id="m-canvas" class="on"><div id="boards"></div><div id="board" style="display:flex;flex-direction:column;flex:1;min-height:0"></div></main>
+<main id="m-workers" style="display:none!important"><div class="row pad" style="gap:14px;flex:1;min-height:0;align-items:stretch">
+ <div id="wpane" style="width:230px;overflow:auto"><button class="p" id="nw" style="width:100%;margin-bottom:8px">＋ New worker</button><div id="wl"></div></div>
+ <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px">
+  <div class="row"><button id="wtog" title="Toggle worker list">«</button><b id="wt" class="grow"></b><span class="dim">Detail</span>
+   <input type="range" id="detail" min="0" max="3" step="1" style="width:110px"><span id="dl" class="dim" style="width:70px"></span>
+   <button id="cw">Close</button></div>
+  <pre id="view" tabindex="0"></pre>
+  <div class="row"><input id="msg" class="grow" placeholder="Message this worker…"><button class="p" id="send">Send</button></div>
+  <div class="row dim" id="keys"></div>
+ </div></div></main>
+
+<main id="m-work"><div class="pad"><div class="wk-head"><h3>All canvases</h3><button class="p" id="wk-new">＋ New canvas</button></div><div id="wk" class="wk"></div></div></main>
+
+<main id="m-settings"><div class="pad"><div id="st"></div></div></main>
+<div id="chat"></div></div></div>
+<script src="docs.js"></script><script src="canvas.js"></script><script src="nodes.js"></script><script src="panels.js"></script><script src="folder.js"></script><script src="undo.js"></script><script src="authgate.js"></script><script src="keys-ui.js"></script><script src="update.js"></script><script src="chat.js"></script>
+<script>
+const $=id=>document.getElementById(id),post=m=>chrome.webview.postMessage(m);
+let S=null,sel="",cfg=null,last="";
+const THEMES={light:["#f5f5f5","#1e1e1e"],dark:["#0e0e12","#e6e6ee"],dusk:["#1b1730","#ece6ff"],dust:["#2a251f","#eadfcc"]};
+const LV=["Raw","Detailed","Brief","One line"];
+function el(t,c,x){const n=document.createElement(t);if(c)n.className=c;if(x!=null)n.textContent=x;return n}
+(function buildRail(){
+  const I=(p)=>`<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+  const ICO={
+    worker:'<rect x="3" y="4" width="18" height="14"/><path d="M7 9l3 3-3 3M12 15h5"/>',
+    chart:'<path d="M5 20V11M11 20V4M17 20v-6M3 20h18"/>',
+    figure:'<rect x="3" y="4" width="18" height="16"/><circle cx="9" cy="10" r="2"/><path d="M3 18l6-5 4 3 3-2 5 4"/>',
+    browser:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+    note:'<path d="M5 3h10l4 4v14H5z"/><path d="M8 11h8M8 15h6"/>',
+    data:'<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/><path d="M9 13h6M9 17h6"/>',
+    canvas:'<rect x="3" y="3" width="7" height="6"/><rect x="14" y="15" width="7" height="6"/><path d="M10 6h2a3 3 0 0 1 3 3v6"/>',
+    work:'<rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/>',
+    settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
+    newboard:'<rect x="3" y="3" width="18" height="18"/><path d="M12 8v8M8 12h8"/>',
+    fit:'<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+    assistant:'<path d="M4 5h16v11H9l-5 4z"/>',
+    theme:'<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>',
+  };
+  const rail=$("rail");
+  const group=(items)=>{const g=el("div","rg");items.forEach(([key,tip,cls,fn,t])=>{const b=el("div","rb "+(cls||""));b.innerHTML=I(ICO[key]);b.dataset.tip=tip;b.dataset.k=key;if(t)b.dataset.t=t;if(fn)b.onclick=fn;g.append(b)});rail.append(g)};
+  const toCanvas=()=>document.querySelector('.tab[data-t=canvas]').click();
+  const addAt=(kind)=>{toCanvas();setTimeout(()=>AsterisAdd(kind),40)};
+  const THEMES=["dusk","dark","light","dust"];
+  group([["worker","New worker","tool",()=>{toCanvas();post({type:"newWorker"})}],["figure","Figure","tool",()=>addAt("figure")],["browser","Browser","tool",()=>addAt("browser")],["note","Note","tool",()=>addAt("note")],["data","Add a file (any type) — or just drop one on the canvas","tool",()=>{toCanvas();const v=document.querySelector(".cv-view").getBoundingClientRect(),w=AsterisToWorld(v.left+v.width/2,v.top+v.height/2);post({type:"pickFile",x:w.x-200,y:w.y-150,board:AsterisBoard()})}]]);
+  rail.append(el("div","rsep"));
+  group([["canvas","Canvas","tab on",null,"canvas"],["work","Work — all canvases","tab",null,"work"],["newboard","New canvas","",()=>{post({type:"boardCreate"});toCanvas()}]]);
+  rail.append(el("div","rspacer"));rail.append(el("div","rsep"));
+  group([["assistant","Assistant — show / hide","",()=>{if(window.AsterisChat)AsterisChat.setVisible(!AsterisChat.visible())}],["theme","Switch theme","",()=>{const c=JSON.parse(JSON.stringify(S.settings)),i=THEMES.indexOf(S.settings.theme);c.theme=THEMES[(i+1)%THEMES.length];post({type:"settings",value:c})}],["settings","Settings","tab",null,"settings"]]);
+  const tip=el("div","rail-tip");document.body.append(tip);
+  rail.addEventListener("mouseover",e=>{const b=e.target.closest(".rb");if(!b)return;const r=b.getBoundingClientRect();tip.textContent=b.dataset.tip;tip.style.left=(r.right+8)+"px";tip.style.top=(r.top+r.height/2)+"px";tip.style.opacity=1});
+  rail.addEventListener("mouseout",e=>{if(e.target.closest(".rb"))tip.style.opacity=0});rail.addEventListener("mouseleave",()=>tip.style.opacity=0);rail.addEventListener("click",()=>tip.style.opacity=0);
+  window.fitAll=function(){
+    const items=[...document.querySelectorAll(".nd,.cv-card")],v=document.querySelector(".cv-view").getBoundingClientRect();if(!items.length||!window.AsterisView)return;
+    const bx=items.map(n=>({l:parseFloat(n.style.left)||0,t:parseFloat(n.style.top)||0,w:parseFloat(n.style.width)||n.offsetWidth,h:parseFloat(n.style.height)||n.offsetHeight}));
+    const x0=Math.min(...bx.map(b=>b.l)),y0=Math.min(...bx.map(b=>b.t)),x1=Math.max(...bx.map(b=>b.l+b.w)),y1=Math.max(...bx.map(b=>b.t+b.h));
+    const z=Math.max(.15,Math.min(1,(v.width-80)/(x1-x0),(v.height-80)/(y1-y0)));
+    AsterisView.set(v.width/2-((x0+x1)/2)*z,v.height/2-((y0+y1)/2)*z,z)};
+})();
+let _curTab="canvas",_prevTab="canvas";
+function showTab(n){if(n===_curTab)return;_prevTab=_curTab;_curTab=n;document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("on",x.dataset.t===n));document.querySelectorAll("main").forEach(m=>m.classList.toggle("on",m.id=="m-"+n))}
+// clicking Settings again returns to whatever view was open before it
+document.querySelectorAll(".tab").forEach(t=>t.onclick=()=>showTab(t.dataset.t==="settings"&&_curTab==="settings"?_prevTab:t.dataset.t));
+$("nw").onclick=()=>post({type:"newWorker"});
+$("cw").onclick=()=>sel&&post({type:"closeWorker",id:sel});
+$("detail").oninput=e=>{$("dl").textContent=LV[e.target.value];post({type:"detail",level:String(e.target.value)})};
+const send=()=>{const t=$("msg").value.trim();if(t&&sel){post({type:"send",id:sel,text:t});$("msg").value=""}};
+$("send").onclick=send;$("msg").onkeydown=e=>{if(e.key=="Enter")send()};
+[["Enter","\r"],["Esc","\x1b"],["↑","\x1b[A"],["↓","\x1b[B"],["Tab","\t"],["Ctrl+C","\x03"],["1","1"],["2","2"],["3","3"]].forEach(([n,d])=>{const b=el("button",null,n);b.onclick=()=>sel&&post({type:"input",id:sel,data:d});$("keys").append(b)});
+$("view").onkeydown=e=>{ // raw mode: type straight into the terminal
+  if(!S||S.detail!=0||!sel)return;let d=null;
+  if(e.key.length==1&&!e.ctrlKey)d=e.key;else if(e.ctrlKey&&e.key.length==1)d=String.fromCharCode(e.key.toUpperCase().charCodeAt(0)-64);
+  else d={Enter:"\r",Backspace:"\x7f",Tab:"\t",Escape:"\x1b",ArrowUp:"\x1b[A",ArrowDown:"\x1b[B",ArrowRight:"\x1b[C",ArrowLeft:"\x1b[D"}[e.key];
+  if(d!=null){e.preventDefault();post({type:"input",id:sel,data:d})}};
+function applyTheme(t){document.body.dataset.theme=t;const tb=document.querySelector('.rb[data-k=theme]');if(tb)tb.dataset.tip='Theme: '+t+' \u2014 click to switch';const ab=document.querySelector('.rb[data-k=assistant]');if(ab&&window.AsterisChat)ab.classList.toggle('on',AsterisChat.visible());const c=getComputedStyle(document.body),k=n=>c.getPropertyValue(n).trim(),key=t+k("--panel");if(key!==window._tb){window._tb=key;post({type:"titlebar",bg:k("--panel"),fg:k("--text"),dark:t!=="light"})}}
+$("wtog").onclick=()=>{const w=$("wpane");w.classList.toggle("hid");$("wtog").textContent=w.classList.contains("hid")?"»":"«";try{localStorage.wp=w.classList.contains("hid")?"1":"0"}catch(e){}};
+const GROUPS=[
+ ["Claude",[["claudeCommand","Claude command","Command that starts Claude Code in each terminal.","text"],["extraClaudeArgs","Extra arguments","Passed to every session, e.g. --permission-mode acceptEdits or --model opus.","text"]]],
+ ["Terminal",[["shell","Shell","powershell.exe or pwsh.exe.","text"],["defaultFolder","Default folder","Where new workers start.","text"],["defaultCols","Columns","Terminal width for new workers.","number"],["defaultRows","Rows","Terminal height for new workers.","number"]]],
+ ["Startup",[["restoreLastCanvas","Restore last canvas","Reopen the previous canvas and resume its Claude conversations.","bool"],["autoStartWorker","Start a worker on empty canvas","If nothing is restored, launch one worker automatically.","bool"],["autoTrustFolders","Auto-trust folders","Answer Yes to Claude's folder-trust prompts when a worker starts.","bool"]]],
+ ["Orchestration",[["sendIntroPrompt","Send intro prompt","Tell each session its role, links and the messaging protocol.","bool"],["autoReportIdleSlaves","Auto-report idle slaves","When a slave goes idle without reporting, notify its master.","bool"]]],
+ ["Self-review",[["autoSelfReview","Auto self-review","Analyse transcripts locally and, only if work repeats, ask the session to propose fixed-code routines.","bool"],["selfReviewEveryTurns","Review every N turns","Completed turns between automatic self-reviews.","number"]]],
+ ["Safety",[["maxAutoPromptsPerHour","Automated prompts per hour","Cap on automated prompts typed into one session per hour. Your own prompts are never limited.","number"]]],
+];
+let _saveT=0,_savedT=0;
+function saveCfg(){clearTimeout(_saveT);_saveT=setTimeout(()=>{post({type:"settings",value:cfg});const s=$("st-saved");if(s){s.style.opacity=1;clearTimeout(_savedT);_savedT=setTimeout(()=>s.style.opacity=0,1400)}},350)}
+function build(){ // settings page, built once; every change autosaves
+  const root=$("st");root.replaceChildren();
+  const head=el("div","st-head");head.append(el("h2",null,"Settings"),el("span","st-saved","Saved \u2713"));head.lastChild.id="st-saved";root.append(head);
+  const ap=el("section","st-card");ap.append(el("h3",null,"Appearance"));
+  const row=el("div","st-row");const lt=el("div","st-l");lt.append(el("b",null,"Theme"),el("span","dim","Colours for the whole app, including charts and figures."));
+  const sw=el("div","themes");
+  Object.entries(THEMES).forEach(([k,[bg,fg]])=>{const s=el("div","sw",k);s.style.background=bg;s.style.color=fg;s.dataset.k=k;s.onclick=()=>{cfg.theme=k;applyTheme(k);post({type:"settings",value:cfg});mark()};sw.append(s)});
+  row.append(lt,sw);ap.append(row);root.append(ap);
+  GROUPS.forEach(([title,items])=>{
+    const card=el("section","st-card");card.append(el("h3",null,title));
+    items.forEach(([key,label,desc,type])=>{
+      if(!(key in cfg))return;
+      const r=el("div","st-row"),l=el("div","st-l");l.append(el("b",null,label),el("span","dim",desc));
+      let c;
+      if(type==="bool"){c=el("label","st-switch");const i=el("input");i.type="checkbox";i.checked=!!cfg[key];i.onchange=()=>{cfg[key]=i.checked;saveCfg()};c.append(i,el("span","st-knob"))}
+      else{c=el("input","st-in");c.type=type==="number"?"number":"text";c.value=cfg[key];c.oninput=()=>{cfg[key]=type==="number"?+c.value:c.value;saveCfg()};if(type==="number")c.style.width="110px"}
+      r.append(l,c);card.append(r)});
+    root.append(card)});
+  mark()}
+function mark(){document.querySelectorAll(".sw").forEach(s=>s.classList.toggle("on",s.dataset.k==cfg.theme))}
+function render(d){
+  S=d;sel=d.selected;applyTheme(d.theme);
+  if(!cfg){cfg=JSON.parse(JSON.stringify(d.settings));build()}
+  const wl=$("wl");wl.replaceChildren();
+  d.workers.forEach(w=>{const c=el("div","w"+(w.id==sel?" on":""));c.append(el("div",null,w.name),el("div","dim",w.state+(w.queue?" · "+w.queue+" queued":"")));
+    c.onclick=()=>post({type:"select",id:w.id});c.ondblclick=()=>{const n=prompt("Rename",w.name);n&&post({type:"rename",id:w.id,name:n})};wl.append(c)});
+  const cur=d.workers.find(w=>w.id==sel);$("wt").textContent=cur?cur.name+" — "+cur.cwd:"No worker";
+  const dl=$("detail");if(document.activeElement!=dl)dl.value=d.detail;$("dl").textContent=LV[d.detail];
+  const v=$("view"),stick=v.scrollTop+v.clientHeight>=v.scrollHeight-20;
+  v.textContent=d.detail==0?d.screen:(d.summary||(d.summarizing?"Summarizing…":"Waiting for output…"))+(d.summarizing&&d.summary?"\n\n(updating…)":"");
+  v.style.fontFamily=d.detail==0?"Consolas,monospace":"inherit";if(stick)v.scrollTop=v.scrollHeight;
+  renderBoards(d);renderWork(d);
+  const A=d.activeBoard||"main",inB=x=>(x.boardId||x.board||"main")===A,ws2=d.workers.filter(inB),ids=new Set(ws2.map(w=>w.id));
+  const d2=Object.assign({},d,{workers:ws2,elements:d.elements.filter(inB),links:d.links.filter(l=>ids.has(l.from)&&ids.has(l.to))});
+  window.AsterisCanvas&&AsterisCanvas.render(d2);window.AsterisNodes&&AsterisNodes.render(d2);window.AsterisChat&&AsterisChat.render(d)}
+let _wsig="";
+const WC={idle:"var(--ok)",busy:"var(--warn)",needsinput:"var(--bad)",starting:"var(--accent)",shell:"var(--dim)",exited:"var(--dim)",queued:"var(--dim)"};
+function renderWork(d){
+  const bs=d.boards||[],A=d.activeBoard||"main";
+  const sig=JSON.stringify([A,bs,d.workers.map(w=>[w.id,w.name,w.state,w.board,w.x,w.y,w.w,w.h]),d.elements.map(e=>[e.id,e.kind,e.title,e.boardId,e.x,e.y,e.w,e.h])]);
+  if(sig===_wsig)return;_wsig=sig;
+  const g=$("wk");g.replaceChildren();
+  bs.forEach(b=>{
+    const ws=d.workers.filter(w=>(w.board||"main")===b.id),es=d.elements.filter(e=>(e.boardId||"main")===b.id);
+    const rects=[...ws.map(w=>({x:w.x,y:w.y,w:w.w||360,h:w.h||270,c:WC[(w.state||"").toLowerCase()]||"var(--dim)",k:"w"})),...es.map(e=>({x:e.x,y:e.y,w:e.w,h:e.h,c:"var(--accent)",k:"e"}))];
+    const card=el("div","wk-card"+(b.id===A?" on":"")),th=el("div","wk-thumb");
+    if(rects.length){const x0=Math.min(...rects.map(r=>r.x)),y0=Math.min(...rects.map(r=>r.y)),x1=Math.max(...rects.map(r=>r.x+r.w)),y1=Math.max(...rects.map(r=>r.y+r.h)),pad=40;
+      const s=document.createElementNS("http://www.w3.org/2000/svg","svg");s.setAttribute("viewBox",`${x0-pad} ${y0-pad} ${x1-x0+2*pad} ${y1-y0+2*pad}`);s.setAttribute("preserveAspectRatio","xMidYMid meet");
+      rects.forEach(r=>{const q=document.createElementNS("http://www.w3.org/2000/svg","rect");q.setAttribute("x",r.x);q.setAttribute("y",r.y);q.setAttribute("width",r.w);q.setAttribute("height",r.h);q.setAttribute("rx",4);
+        q.setAttribute("fill",r.k==="w"?"var(--panel)":"none");q.setAttribute("stroke",r.c);q.setAttribute("stroke-width",r.k==="w"?10:8);s.append(q)});th.append(s)}
+    else th.append(el("div","dim","empty canvas"));
+    const meta=el("div","wk-meta");meta.append(el("b",null,b.name));
+    const dots=el("div","wk-dots");ws.forEach(w=>{const dt=el("span","wk-dot");dt.style.background=WC[(w.state||"").toLowerCase()]||"var(--dim)";dt.title=w.name+" — "+w.state;dots.append(dt)});
+    meta.append(el("span","dim",ws.length+" worker"+(ws.length==1?"":"s")+" · "+es.length+" element"+(es.length==1?"":"s")),dots);
+    card.append(th,meta);
+    card.onclick=()=>{if(b.id!==A)post({type:"boardSwitch",id:b.id});document.querySelector('.tab[data-t=canvas]').click()};
+    g.append(card)});
+}
+$("wk-new").onclick=()=>{post({type:"boardCreate"});document.querySelector('.tab[data-t=canvas]').click()};
+let _bsig="",_board="main",_delArm=null;
+window.AsterisBoard=()=>_board;
+function renderBoards(d){
+  const A=d.activeBoard||"main",bs=d.boards||[];
+  if(A!==_board){_board=A;const b=bs.find(x=>x.id===A);if(b&&window.AsterisView)AsterisView.set(b.x||0,b.y||0,b.z>0?b.z:1)}
+  const count=id=>d.workers.filter(w=>(w.board||"main")===id).length+d.elements.filter(e=>(e.boardId||"main")===id).length;
+  const sig=JSON.stringify([A,bs.map(b=>[b.id,b.name,count(b.id)]),_delArm]);if(sig===_bsig)return;_bsig=sig;
+  const host=$("boards");if(host.contains(document.activeElement)&&document.activeElement.tagName==="INPUT")return;
+  host.replaceChildren();
+  bs.forEach(b=>{const t=el("div","bt"+(b.id===A?" on":"")),n=el("span","bn",b.name),x=el("span","bx",_delArm===b.id?"Delete "+count(b.id)+" items?":"×");
+    if(_delArm===b.id)x.classList.add("arm");
+    t.onclick=()=>{if(b.id!==A)post({type:"boardSwitch",id:b.id})};
+    n.ondblclick=e=>{e.stopPropagation();const i=el("input","bi");i.value=b.name;n.replaceWith(i);i.focus();i.select();
+      const done=ok=>{if(ok&&i.value.trim())post({type:"boardRename",id:b.id,name:i.value.trim()});_bsig="";};
+      i.onkeydown=ev=>{ev.stopPropagation();if(ev.key==="Enter")done(true);if(ev.key==="Escape")done(false)};i.onblur=()=>done(true);i.onclick=ev=>ev.stopPropagation()};
+    x.onclick=e=>{e.stopPropagation();if(bs.length<2)return;const c=count(b.id);
+      if(c===0||_delArm===b.id){post({type:"boardDelete",id:b.id});_delArm=null}else{_delArm=b.id;_bsig="";setTimeout(()=>{if(_delArm===b.id){_delArm=null;_bsig=""}},3500)}};
+    if(bs.length<2)x.style.display="none";
+    t.append(n,x);host.append(t)});
+  const add=el("div","bt add","+");add.title="New board";add.onclick=()=>post({type:"boardCreate"});host.append(add);
+}
+chrome.webview.addEventListener("message",e=>{const d=typeof e.data=="string"?JSON.parse(e.data):e.data;if(d&&d.type==="update"){window.AsterisUpdate&&AsterisUpdate.show(d);return}if(d&&d.type==="diffData"){window.AsterisPanels&&AsterisPanels.onDiff(d);return}if(d&&d.type==="toast"){window.AsterisToast&&AsterisToast(d.text);return}if(d&&d.type==="dirList"){window.AsterisFolder&&AsterisFolder.onList(d);return}if(d&&d.type==="snapReq"){window.AsterisSnap&&AsterisSnap(d.id,d.note);return}render(d)});
+</script></body></html>
