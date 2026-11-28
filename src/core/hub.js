@@ -45,7 +45,7 @@ class Hub {
       if (now === 'NeedsInput') {
         if (!this.needSince) this.needSince = new Map();
         if (!this.needSince.has(id)) this.needSince.set(id, now0);
-        const scr = w.screenText(), auto = this.core.settings.autoTrustFolders && /trust this folder|Do you trust the files|Adding a new directory|a directory you created or one you trust/i.test(scr);
+        const scr = w.screenText(), auto = this.core.settings.autoTrustFolders && /trust this folder|Do you trust the (?:files|contents)|Adding a new directory|a directory you created or one you trust/i.test(scr);
         if (!auto && now0 - this.needSince.get(id) > 4000 && now0 - (w.startedAt || 0) > 8000 && !this.events.some((e) => e.wid === id && e.type === 'needs' && !e.resolved)) {
           const d = this.core.dialog(scr, false); this.ev(w, 'needs', d ? d.title : 'Waiting for your answer in the terminal');
         }

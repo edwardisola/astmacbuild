@@ -55,12 +55,40 @@ const AGENTS = {
     needs: /Allow execution|Allow once|Action Required|Do you want to|Yes, allow|\(y\/n\)/i,
     idle: /\? for shortcuts|Type your message/i,
   },
+  agy: {
+    label: 'Antigravity', vendor: 'Google',
+    install: process.platform === 'win32' ? 'irm https://antigravity.google/cli/install.ps1 | iex' : 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    signIn: 'Run `agy` and sign in with your Google account (or configure a Gemini API key in `~/.gemini/antigravity-cli/settings.json`).',
+    models: [
+      ['', 'default'],
+      ['gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'],
+      ['gemini-pro-orchestrator', 'Orchestrator (Carbon)'],
+      ['gemini-4-neon-high', 'Gemini 4 Neon (High)'],
+      ['gemini-4-neon-medium', 'Gemini 4 Neon (Medium)'],
+      ['gemini-4-carbon-high', 'Gemini 4 Carbon (High)'],
+      ['gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)'],
+      ['claude-opus-5-5-high', 'Claude Opus 5.5 (High)'],
+      ['claude-sonnet-5-5-high', 'Claude Sonnet 5.5 (High)'],
+    ],
+    efforts: false, transcript: false,
+    signedIn: () => exists(path.join(home, '.gemini', 'jetski-standalone-oauth-token')) || null,
+    // Antigravity resumes the latest conversation in the workspace via --continue (starts fresh if none exists).
+    args(m, ctx) {
+      let a = '--add-dir ' + q(ctx.busDir);
+      if (safeModel(m.model)) a = '--model ' + m.model + ' ' + a;
+      return ctx.resumed ? a + ' --continue' : a;
+    },
+    busy: /esc to interrupt|esc to cancel|to interrupt\)|Thinking…|Thinking\.\.\./i,
+    needs: /Do you trust|trust this folder|Accept this file edit|Allow creation|Allow command|Approve\?|Yes, I trust|Yes, allow|Yes, accept|\(y\/n\)|\[y\/N\]|enter Confirm|Enter to confirm/i,
+    idle: /\? for shortcuts|shift\+tab to cycle|Type your message|Ask anything/i,
+  },
 };
 
 // How each agent can be signed in: its own subscription login, or an API key kept (encrypted) by Asterris.
 AGENTS.claude.auths = [['subscription', 'Claude subscription', ''], ['api', 'Anthropic API key', 'anthropic'], ['openrouter', 'OpenRouter key', 'openrouter']];
 AGENTS.codex.auths = [['subscription', 'ChatGPT subscription', ''], ['api', 'OpenAI API key', 'openai']];
 AGENTS.gemini.auths = [['subscription', 'Google login', ''], ['api', 'Gemini API key', 'gemini']];
+AGENTS.agy.auths = [['subscription', 'Google account', '']];
 
 // Environment for a worker's auth mode. Returns { env, pre } where pre is an optional command run before the agent.
 // Subscription mode removes stray API-key variables so the user's choice is what's actually used.
@@ -91,7 +119,7 @@ function authEnv(agentId, m, keys, home) {
 }
 
 // commands that may be installed but that Asterris can't drive yet (shown in the scan so users know)
-const KNOWN_OTHERS = { agy: 'Antigravity CLI (Google)', aider: 'Aider', opencode: 'opencode', 'cursor-agent': 'Cursor CLI', qwen: 'Qwen Code', copilot: 'GitHub Copilot CLI' };
+const KNOWN_OTHERS = { aider: 'Aider', opencode: 'opencode', 'cursor-agent': 'Cursor CLI', qwen: 'Qwen Code', copilot: 'GitHub Copilot CLI' };
 
 function version(cmd) {
   return new Promise((res) => {
@@ -107,11 +135,29 @@ function version(cmd) {
   });
 }
 
+function agyModels(cmd) {
+  return new Promise((res) => {
+    if (!/^[\w.\-\\/: ]+$/.test(String(cmd || ''))) return res(null);
+    let line = /\s/.test(cmd) ? `"${cmd}" models` : `${cmd} models`;
+    if (process.platform !== 'win32') line = `"${process.env.SHELL || '/bin/zsh'}" -lc '${line.replace(/'/g, '')}'`;
+    require('child_process').exec(line, { timeout: 15000, windowsHide: true }, (e, out) => {
+      if (e || !out) return res(null);
+      const rows = [];
+      for (const raw of String(out).replace(/\r/g, '\n').split('\n')) {
+        const m = /^([\w.\[\]:-]+)\t(.+)$/.exec(raw.trim());
+        if (m) rows.push([m[1], m[2].trim()]);
+      }
+      res(rows.length ? [['', 'default'], ...rows] : null);
+    });
+  });
+}
+
 async function scan(settings) {
   const cmdOf = (id) => (id === 'claude' ? (settings && settings.claudeCommand) || 'claude' : (settings && settings[id + 'Command']) || id);
   const rows = await Promise.all(Object.keys(AGENTS).map(async (id) => {
-    const a = AGENTS[id], v = await version(cmdOf(id));
-    return { id, label: a.label, vendor: a.vendor, installed: !!v, version: v || '', signedIn: v ? a.signedIn() : null, install: a.install, signIn: a.signIn, models: a.models, efforts: a.efforts, chat: a.transcript, command: cmdOf(id), auths: a.auths };
+    const a = AGENTS[id], cmd = cmdOf(id), v = await version(cmd);
+    const models = id === 'agy' && v ? ((await agyModels(cmd)) || a.models) : a.models;
+    return { id, label: a.label, vendor: a.vendor, installed: !!v, version: v || '', signedIn: v ? a.signedIn() : null, install: a.install, signIn: a.signIn, models, efforts: a.efforts, chat: a.transcript, command: cmd, auths: a.auths };
   }));
   const others = (await Promise.all(Object.keys(KNOWN_OTHERS).map(async (c) => ((await version(c)) ? { command: c, label: KNOWN_OTHERS[c] } : null)))).filter(Boolean);
   return { at: Date.now(), agents: rows, others };

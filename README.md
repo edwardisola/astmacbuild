@@ -1,7 +1,7 @@
 # Asterris for macOS: build it yourself
 
 This repo contains everything needed to build the **Asterris desktop app** for a Mac.
-Asterris is an infinite canvas for running AI coding agents (Claude Code, Codex, Gemini CLI) side by side on your own computer.
+Asterris is an infinite canvas for running AI coding agents (Claude Code, Codex, Gemini CLI, Antigravity CLI) side by side on your own computer.
 
 It takes about 5 minutes, and you don't need an Apple developer account.
 
@@ -56,6 +56,7 @@ Asterris runs the agent tools you already use. Install any of them in Terminal a
 | Claude Code | `npm install -g @anthropic-ai/claude-code` | run `claude` and log in |
 | Codex (OpenAI) | `npm install -g @openai/codex` | run `codex` → "Sign in with ChatGPT" |
 | Gemini CLI (Google) | `npm install -g @google/gemini-cli` | run `gemini` and pick a sign-in |
+| Antigravity CLI (Google) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | run `agy` and sign in with your Google account |
 
 Prefer API keys? Open Asterris → the **key** button in the left toolbar, and add an Anthropic, OpenAI, Gemini or OpenRouter key. Keys are encrypted in your Mac's Keychain and never leave the computer.
 
