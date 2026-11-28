@@ -92,7 +92,7 @@ class Worker {
     if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500) { const q = this.queue.shift(); this.sendPrompt(q.text); this.core.hub.onSent(this, q); this.state = 'Busy'; }
   }
   autoTrust(t, now) {
-    if (!this.core.settings.autoTrustFolders || now - this.lastTrust < 4000 || !/trust this folder|Do you trust the files|Adding a new directory|a directory you created or one you trust/i.test(t) || !t.includes('Enter to confirm')) return;
+    if (!this.core.settings.autoTrustFolders || now - this.lastTrust < 4000 || !/trust this folder|Do you trust the (?:files|contents)|Adding a new directory|a directory you created or one you trust/i.test(t) || !/Enter to confirm|enter Confirm/i.test(t)) return;
     const lines = t.split('\n'); const yes = lines.findIndex((l) => /^\s*(?:[>❯]\s*)?(?:\d+\.\s*)?Yes\b/i.test(l)), cur = lines.findIndex((l) => /^\s*[>❯]\s+\S/.test(l));
     if (yes < 0) return; this.lastTrust = now; const downs = cur >= 0 && cur < yes ? yes - cur : 0, p = this.pty;
     (async () => { for (let i = 0; i < downs; i++) { p.write('\x1b[B'); await new Promise((r) => setTimeout(r, 200)); } setTimeout(() => p.write('\r'), 200); })();
@@ -122,9 +122,14 @@ class Core {
   }
   save() { try { fs.writeFileSync(STATE, JSON.stringify({ settings: this.settings, boards: this.boards, activeBoard: this.activeBoard, links: this.links, elements: this.elements, workers: this.workers.map((w) => w.m) }, null, 1)); } catch {} }
   find(id) { return this.workers.find((w) => w.m.id === id); }
+  defaultAgentId() {
+    if (AGENTS[this.settings.defaultAgent]) return this.settings.defaultAgent;
+    const inst = this.agentScan && this.agentScan.agents && this.agentScan.agents.find((a) => a.installed);
+    return inst ? inst.id : 'claude';
+  }
   addWorker(x, y, cwd, agent) {
     const n = this.workers.length + 1, m = { id: uid(), name: 'Worker ' + n, x, y, cols: this.settings.defaultCols, rows: this.settings.defaultRows, cwd: cwd || this.settings.defaultFolder, sessionId: uid(),
-      colorIndex: this.workers.length ? Math.max(...this.workers.map((w) => w.m.colorIndex)) + 1 : 0, agent: AGENTS[agent] ? agent : (AGENTS[this.settings.defaultAgent] ? this.settings.defaultAgent : 'claude'), boardId: this.activeBoard, w: 720, h: 540, model: '', effort: '', ultracode: false, mission: '', view: 'full' };
+      colorIndex: this.workers.length ? Math.max(...this.workers.map((w) => w.m.colorIndex)) + 1 : 0, agent: AGENTS[agent] ? agent : this.defaultAgentId(), boardId: this.activeBoard, w: 720, h: 540, model: '', effort: '', ultracode: false, mission: '', view: 'full' };
     m.colorIndex %= COLORS; const w = new Worker(m, this); this.workers.push(w); w.start(); this.addLog(`Created ${m.name}`); return w;
   }
   reviveWorker(m) { // undo of close, or a worker from a cloud-saved canvas (new session on this machine)
@@ -207,7 +212,7 @@ class Core {
   dialog(scr, shell) {
     if (shell || !scr.trim()) return null;
     const lines = scr.split('\n').map((l) => l.replace(/[│─╭╮╰╯┃━┌┐└┘|]/g, ' ').trimEnd()); while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-    const fi = lines.map((l) => /Enter to confirm|Esc to cancel|to select|Esc to exit|Enter to select/i.test(l)).lastIndexOf(true); if (fi < 0) return null;
+    const fi = lines.map((l) => /Enter to confirm|enter Confirm|Esc to cancel|to select|Esc to exit|Enter to select/i.test(l)).lastIndexOf(true); if (fi < 0) return null;
     const opts = [], re = /^\s*([❯>›]\s*)?(\d{1,2})[.)]\s+(.+)$/; let sel = 0;
     for (let i = Math.max(0, fi - 14); i < fi; i++) { const m = re.exec(lines[i]); if (m) { if (m[1]) sel = opts.length; opts.push({ label: m[3].trim(), selected: !!m[1] }); } }
     if (!opts.length) return null;

@@ -88,7 +88,8 @@ function fillAgents() {
   var sel = dlg && dlg.querySelector('.fp-agent'); if (!sel) return; var st = window.AsterisState || {}, list = (st.agents && st.agents.agents) || [{ id: 'claude', label: 'Claude Code', installed: true }];
   var keep = sel.value || (st.settings && st.settings.defaultAgent) || 'claude'; sel.textContent = '';
   list.forEach(function (a) { var o = document.createElement('option'); o.value = a.id; o.textContent = a.label + (a.installed ? '' : ' (not installed)'); o.disabled = !a.installed; sel.appendChild(o); });
-  sel.value = list.some(function (a) { return a.id === keep && a.installed; }) ? keep : 'claude';
+  var first = list.filter(function (a) { return a.installed; })[0];
+  sel.value = list.some(function (a) { return a.id === keep && a.installed; }) ? keep : (first ? first.id : 'claude');
 }
 function close() { if (dlg) dlg.style.display = 'none'; onPick = null; }
 function choose(p) { remember(p); var cb = onPick, ag = dlg && dlg.querySelector('.fp-agent'); var a = ag ? ag.value : ''; close(); if (cb) cb(p, a); }
