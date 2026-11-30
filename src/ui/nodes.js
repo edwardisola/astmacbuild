@@ -227,9 +227,11 @@
   // agent dropdown (installed agents from the machine scan) + that agent's models; effort/ultracode only for Claude Code
   var AG_FALLBACK = [{ id: 'claude', label: 'Claude Code', installed: true, models: [['', 'default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']], efforts: true }];
   function fillAgent(n, w, scan) {
-    var list = (scan && scan.agents) || AG_FALLBACK, cur = w.agent || 'claude', a = list.filter(function (x) { return x.id === cur; })[0] || AG_FALLBACK[0];
+    var all = (scan && scan.agents) || AG_FALLBACK, cur = w.agent || 'claude', a = all.filter(function (x) { return x.id === cur; })[0] || AG_FALLBACK[0];
+    var en = window.AsterisState && AsterisState.settings && AsterisState.settings.enabledAgents; // agents picked in setup (Settings > Agents)
+    var list = all.filter(function (x) { return x.id === cur || (x.installed && (!en || en.indexOf(x.id) >= 0)); });
     var keys = (window.AsterisState && AsterisState.apiKeys && AsterisState.apiKeys.providers) || {};
-    var sig = list.map(function (x) { return x.id + x.installed; }).join() + '|' + cur + '|' + (w.auth || '') + '|' + Object.keys(keys).map(function (k) { return k + keys[k].saved; }).join();
+    var sig = list.map(function (x) { return x.id + x.installed; }).join() + '|' + cur + '|' + (a.models || []).length + '|' + (w.auth || '') + '|' + Object.keys(keys).map(function (k) { return k + keys[k].saved; }).join();
     if (n.agentSig === sig) return; n.agentSig = sig;
     n.agt.textContent = ''; list.forEach(function (x) { var op = mk('option', null, x.label + (x.installed ? '' : ' (not installed)')); op.value = x.id; op.disabled = !x.installed && x.id !== cur; n.agt.appendChild(op); });
     n.agt.value = cur; n.mdl.textContent = '';

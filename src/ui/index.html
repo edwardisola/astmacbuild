@@ -45,7 +45,7 @@ nav.col{width:52px}nav.col .lbl,nav.col .tab,nav.col #saved,nav.col .dim{display
 
 <main id="m-settings"><div class="pad"><div id="st"></div></div></main>
 <div id="chat"></div></div></div>
-<script src="docs.js"></script><script src="canvas.js"></script><script src="nodes.js"></script><script src="panels.js"></script><script src="folder.js"></script><script src="undo.js"></script><script src="authgate.js"></script><script src="keys-ui.js"></script><script src="update.js"></script><script src="chat.js"></script>
+<script src="docs.js"></script><script src="canvas.js"></script><script src="nodes.js"></script><script src="panels.js"></script><script src="folder.js"></script><script src="undo.js"></script><script src="authgate.js"></script><script src="keys-ui.js"></script><script src="update.js"></script><script src="setup.js"></script><script src="chat.js"></script>
 <script>
 const $=id=>document.getElementById(id),post=m=>chrome.webview.postMessage(m);
 let S=null,sel="",cfg=null,last="";
@@ -78,7 +78,7 @@ function el(t,c,x){const n=document.createElement(t);if(c)n.className=c;if(x!=nu
   rail.append(el("div","rsep"));
   group([["canvas","Canvas","tab on",null,"canvas"],["work","Work — all canvases","tab",null,"work"],["newboard","New canvas","",()=>{post({type:"boardCreate"});toCanvas()}]]);
   rail.append(el("div","rspacer"));rail.append(el("div","rsep"));
-  group([["assistant","Assistant — show / hide","",()=>{if(window.AsterisChat)AsterisChat.setVisible(!AsterisChat.visible())}],["theme","Switch theme","",()=>{const c=JSON.parse(JSON.stringify(S.settings)),i=THEMES.indexOf(S.settings.theme);c.theme=THEMES[(i+1)%THEMES.length];post({type:"settings",value:c})}],["settings","Settings","tab",null,"settings"]]);
+  group([["assistant","Assistant — show / hide","",()=>{if(window.AsterisChat)AsterisChat.setVisible(!AsterisChat.visible())}],["theme","Switch theme","",()=>{const i=THEMES.indexOf(S.settings.theme),t=THEMES[(i+1)%THEMES.length];if(cfg){cfg.theme=t;cfgBase.theme=t;mark()}post({type:"settings",value:{theme:t}})}],["settings","Settings","tab",null,"settings"]]);
   const tip=el("div","rail-tip");document.body.append(tip);
   rail.addEventListener("mouseover",e=>{const b=e.target.closest(".rb");if(!b)return;const r=b.getBoundingClientRect();tip.textContent=b.dataset.tip;tip.style.left=(r.right+8)+"px";tip.style.top=(r.top+r.height/2)+"px";tip.style.opacity=1});
   rail.addEventListener("mouseout",e=>{if(e.target.closest(".rb"))tip.style.opacity=0});rail.addEventListener("mouseleave",()=>tip.style.opacity=0);rail.addEventListener("click",()=>tip.style.opacity=0);
@@ -107,7 +107,6 @@ $("view").onkeydown=e=>{ // raw mode: type straight into the terminal
 function applyTheme(t){document.body.dataset.theme=t;const tb=document.querySelector('.rb[data-k=theme]');if(tb)tb.dataset.tip='Theme: '+t+' \u2014 click to switch';const ab=document.querySelector('.rb[data-k=assistant]');if(ab&&window.AsterisChat)ab.classList.toggle('on',AsterisChat.visible());const c=getComputedStyle(document.body),k=n=>c.getPropertyValue(n).trim(),key=t+k("--panel");if(key!==window._tb){window._tb=key;post({type:"titlebar",bg:k("--panel"),fg:k("--text"),dark:t!=="light"})}}
 $("wtog").onclick=()=>{const w=$("wpane");w.classList.toggle("hid");$("wtog").textContent=w.classList.contains("hid")?"»":"«";try{localStorage.wp=w.classList.contains("hid")?"1":"0"}catch(e){}};
 const GROUPS=[
- ["Claude",[["claudeCommand","Claude command","Command that starts Claude Code in each terminal.","text"],["extraClaudeArgs","Extra arguments","Passed to every session, e.g. --permission-mode acceptEdits or --model opus.","text"]]],
  ["Terminal",[["shell","Shell","powershell.exe or pwsh.exe.","text"],["defaultFolder","Default folder","Where new workers start.","text"],["defaultCols","Columns","Terminal width for new workers.","number"],["defaultRows","Rows","Terminal height for new workers.","number"]]],
  ["Startup",[["restoreLastCanvas","Restore last canvas","Reopen the previous canvas and resume its Claude conversations.","bool"],["autoStartWorker","Start a worker on empty canvas","If nothing is restored, launch one worker automatically.","bool"],["autoTrustFolders","Auto-trust folders","Answer Yes to Claude's folder-trust prompts when a worker starts.","bool"]]],
  ["Orchestration",[["sendIntroPrompt","Send intro prompt","Tell each session its role, links and the messaging protocol.","bool"],["autoReportIdleSlaves","Auto-report idle slaves","When a slave goes idle without reporting, notify its master.","bool"]]],
@@ -115,15 +114,17 @@ const GROUPS=[
  ["Safety",[["maxAutoPromptsPerHour","Automated prompts per hour","Cap on automated prompts typed into one session per hour. Your own prompts are never limited.","number"]]],
 ];
 let _saveT=0,_savedT=0;
-function saveCfg(){clearTimeout(_saveT);_saveT=setTimeout(()=>{post({type:"settings",value:cfg});const s=$("st-saved");if(s){s.style.opacity=1;clearTimeout(_savedT);_savedT=setTimeout(()=>s.style.opacity=0,1400)}},350)}
+let cfgBase=null;function cfgDiff(){const v={};for(const k in cfg)if(JSON.stringify(cfg[k])!==JSON.stringify(cfgBase[k]))v[k]=cfg[k];cfgBase=JSON.parse(JSON.stringify(cfg));return v}
+function saveCfg(){clearTimeout(_saveT);_saveT=setTimeout(()=>{const v=cfgDiff();if(Object.keys(v).length)post({type:"settings",value:v});const s=$("st-saved");if(s){s.style.opacity=1;clearTimeout(_savedT);_savedT=setTimeout(()=>s.style.opacity=0,1400)}},350)}
 function build(){ // settings page, built once; every change autosaves
   const root=$("st");root.replaceChildren();
   const head=el("div","st-head");head.append(el("h2",null,"Settings"),el("span","st-saved","Saved \u2713"));head.lastChild.id="st-saved";root.append(head);
   const ap=el("section","st-card");ap.append(el("h3",null,"Appearance"));
   const row=el("div","st-row");const lt=el("div","st-l");lt.append(el("b",null,"Theme"),el("span","dim","Colours for the whole app, including charts and figures."));
   const sw=el("div","themes");
-  Object.entries(THEMES).forEach(([k,[bg,fg]])=>{const s=el("div","sw",k);s.style.background=bg;s.style.color=fg;s.dataset.k=k;s.onclick=()=>{cfg.theme=k;applyTheme(k);post({type:"settings",value:cfg});mark()};sw.append(s)});
+  Object.entries(THEMES).forEach(([k,[bg,fg]])=>{const s=el("div","sw",k);s.style.background=bg;s.style.color=fg;s.dataset.k=k;s.onclick=()=>{cfg.theme=k;cfgBase.theme=k;applyTheme(k);post({type:"settings",value:{theme:k}});mark()};sw.append(s)});
   row.append(lt,sw);ap.append(row);root.append(ap);
+  if(window.AsterisSetup)AsterisSetup.settingsCard(root);
   GROUPS.forEach(([title,items])=>{
     const card=el("section","st-card");card.append(el("h3",null,title));
     items.forEach(([key,label,desc,type])=>{
@@ -138,7 +139,7 @@ function build(){ // settings page, built once; every change autosaves
 function mark(){document.querySelectorAll(".sw").forEach(s=>s.classList.toggle("on",s.dataset.k==cfg.theme))}
 function render(d){
   S=d;sel=d.selected;applyTheme(d.theme);
-  if(!cfg){cfg=JSON.parse(JSON.stringify(d.settings));build()}
+  if(!cfg){cfg=JSON.parse(JSON.stringify(d.settings));cfgBase=JSON.parse(JSON.stringify(d.settings));build()}
   const wl=$("wl");wl.replaceChildren();
   d.workers.forEach(w=>{const c=el("div","w"+(w.id==sel?" on":""));c.append(el("div",null,w.name),el("div","dim",w.state+(w.queue?" · "+w.queue+" queued":"")));
     c.onclick=()=>post({type:"select",id:w.id});c.ondblclick=()=>{const n=prompt("Rename",w.name);n&&post({type:"rename",id:w.id,name:n})};wl.append(c)});

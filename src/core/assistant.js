@@ -1,7 +1,21 @@
-// Asterris canvas assistant: turns a chat request into canvas actions using a one-shot `claude -p` call.
+// Asterris canvas assistant: turns a chat request into canvas actions with one non-interactive call to an agent CLI
+// (whichever the user picked: Claude Code `-p`, Codex `exec`, Gemini CLI `-p`, ... see `headless` in agents.js).
 // Part of the Asterris desktop app backend (runs in the Electron main process).
-const { spawn } = require('child_process');
 const os = require('os'), fs = require('fs'), path = require('path');
+const { AGENTS, authEnv, enabledIds, commandFor, jsonIn } = require('./agents');
+const D = require('./detect');
+
+// the useful part of a failed CLI call: a JSON error if it printed one (stdout or stderr), else the most relevant line
+function failText(r) {
+  for (const src of [r.err, r.out]) {
+    const j = jsonIn(src), m = j && ((j.error && (j.error.message || (typeof j.error === 'string' && j.error))) || (j.is_error && j.result));
+    if (m) return String(m).slice(0, 300);
+  }
+  const lines = D.stripAnsi(r.err + '\n' + r.out).split(/\r?\n/).map((l) => l.trim())
+    .filter((l) => l && !/^(at |[{}\[\]"]|Assertion failed|node:internal|file:\/\/)|^\s*\d+ \|/.test(l));
+  const hit = [...lines].reverse().find((l) => /error|invalid|unauthori[sz]ed|denied|not (found|logged|signed)|log ?in|sign ?in|auth|quota|limit|expired|credit|billing/i.test(l));
+  return (hit || lines[lines.length - 1] || 'exited with code ' + r.code).slice(0, 300);
+}
 
 const SYSTEM = `You are the assistant built into Asterris, an infinite canvas where AI coding agents ("workers") run side by side.
 You change the canvas for the user by returning actions. You cannot run tools or read files; you only see the canvas snapshot.
@@ -10,12 +24,13 @@ Reply with ONLY a JSON object, no prose around it, no code fences:
 {"reply":"<one or two short sentences for the user>","actions":[ ... ]}
 
 Actions (refer to workers by their exact name, and to cards by their title or id):
-{"do":"newWorker","name":"Orchestrator","cwd":"C:\\\\path\\\\optional"}           create a worker (cwd optional; defaults to the user's default folder)
+{"do":"newWorker","name":"Orchestrator","cwd":"C:\\\\path\\\\optional","agent":"<agent id, optional>"}   create a worker (cwd optional; defaults to the user's default folder; agent defaults to the user's default agent)
+{"do":"setAgent","worker":"Worker 3","agent":"<agent id>"}                    switch a worker to another agent CLI (starts a new conversation there)
 {"do":"renameWorker","worker":"Worker 3","name":"Orchestrator"}
 {"do":"closeWorker","worker":"Worker 2"}
 {"do":"restartWorker","worker":"Worker 2"}
 {"do":"sendToWorker","worker":"Worker 1","text":"the task or message"}        types a prompt into that worker
-{"do":"setModel","worker":"Worker 1","model":"opus|sonnet|haiku|fable|","effort":"low|medium|high|xhigh|max|"}
+{"do":"setModel","worker":"Worker 1","model":"<one of that worker's agent models, or \"\" for its default>","effort":"low|medium|high|xhigh|max| (Claude Code workers only)"}
 {"do":"setView","worker":"Worker 1","view":"light|medium|full"}                how much of its replies the window shows
 {"do":"link","from":"Worker 1","to":"Worker 2","kind":"slave|colleague"}     slave = from is the master of to
 {"do":"unlink","from":"Worker 1","to":"Worker 2"}
@@ -29,17 +44,29 @@ Actions (refer to workers by their exact name, and to cards by their title or id
 {"do":"theme","theme":"dark|light|dusk|dust"}
 
 Rules: only act on what the user asked. If something is ambiguous or a name doesn't exist, ask in "reply" and return no actions.
-If the user just asks a question about the canvas, answer it in "reply" with no actions. Keep replies short and plain.`;
+If the user just asks a question about the canvas, answer it in "reply" with no actions. Keep replies short and plain.
+The snapshot lists the agent CLIs installed on this computer (agents) with their model ids; each worker shows which agent it runs.`;
 
 class Assistant {
-  constructor(core, home) { this.core = core; this.file = path.join(home || os.tmpdir(), 'assistant.json'); this.board = 'main'; this.load(); }
-  state() { const cv = this.conv(this.core.activeBoard); return { chat: cv.msgs.slice(-40), chatBusy: cv.busy }; }
+  constructor(core, home) { this.core = core; this.home = home || os.tmpdir(); this.file = path.join(this.home, 'assistant.json'); this.board = 'main'; this.load(); }
+  state() {
+    const cv = this.conv(this.core.activeBoard), id = this.pick(), s = this.core.settings;
+    return { chat: cv.msgs.slice(-40), chatBusy: cv.busy, assistant: { agent: id || '', label: id ? AGENTS[id].label : '', model: this.model(id), auth: id && s.assistantAgent === id ? s.assistantAuth || 'subscription' : 'subscription' } };
+  }
+  // which agent CLI answers: the one picked for the assistant, else the default agent, else any installed one that has a one-shot mode
+  pick() {
+    const s = this.core.settings, scan = this.core.agentScan, rows = (scan && scan.agents) || [];
+    const ok = (id) => { const r = rows.find((x) => x.id === id); return !!(r && r.installed && AGENTS[id] && AGENTS[id].headless); };
+    if (!rows.length) return AGENTS[s.assistantAgent] && AGENTS[s.assistantAgent].headless ? s.assistantAgent : 'claude'; // first scan still running
+    return [s.assistantAgent, s.defaultAgent, ...enabledIds(s, scan), ...rows.map((r) => r.id)].find((id) => id && ok(id)) || null;
+  }
+  model(id) { const s = this.core.settings; return id && s.assistantAgent === id && s.assistantModel ? s.assistantModel : ''; }
 
   snapshot(b) {
     const c = this.core;
     const ws = c.workers.filter((w) => (w.m.boardId || 'main') === b).map((w) => {
       const t = c.chat(w), last = [...t].reverse().find((x) => x.role === 'assistant');
-      return { name: w.m.name, state: w.state, folder: w.m.cwd, model: w.m.model || 'default', view: w.m.view || 'full', lastReply: last ? String(last.text).slice(0, 240) : '' };
+      return { name: w.m.name, agent: w.m.agent || 'claude', state: w.state, folder: w.m.cwd, model: w.m.model || 'default', view: w.m.view || 'full', lastReply: last ? String(last.text).slice(0, 240) : '' };
     });
     const name = (id) => (c.find(id) || {}).m?.name || (c.elements.find((e) => e.id === id) || {}).title || id;
     const groups = c.hub.groups();
@@ -47,7 +74,8 @@ class Assistant {
       watches: e.config && e.config.targets && e.config.targets.length ? e.config.targets.map(name) : undefined, members: e.kind === 'group' ? (groups[e.id] || []).map(name) : undefined }));
     const here = new Set(c.workers.filter((w) => (w.m.boardId || 'main') === b).map((w) => w.m.id));
     const links = c.links.filter((l) => here.has(l.from) && here.has(l.to)).map((l) => ({ from: name(l.from), to: name(l.to), kind: l.kind }));
-    return { canvas: (c.boards.find((x) => x.id === b) || {}).name, note: 'You only see and act on this canvas.', theme: c.settings.theme, defaultFolder: c.settings.defaultFolder, workers: ws, links, cards };
+    const agents = enabledIds(c.settings, c.agentScan).map((id) => ({ id, name: AGENTS[id].label, models: AGENTS[id].models.map((m) => m[0]).filter(Boolean) }));
+    return { canvas: (c.boards.find((x) => x.id === b) || {}).name, note: 'You only see and act on this canvas.', theme: c.settings.theme, defaultFolder: c.settings.defaultFolder, defaultAgent: c.settings.defaultAgent || 'claude', agents, workers: ws, links, cards };
   }
 
   // one conversation per canvas; a request stays tied to the canvas it was asked on
@@ -64,27 +92,61 @@ class Assistant {
     const prompt = `Canvas snapshot:\n${JSON.stringify(this.snapshot(b), null, 1)}\n\n${history ? 'Recent conversation on this canvas:\n' + history + '\n\n' : ''}User request: ${text}`;
     this.run(prompt).then((out) => {
       let res = null;
-      try { const j = JSON.parse(out); out = j.result != null ? j.result : out; if (j.is_error) throw new Error(String(j.result || 'error')); } catch (e) { if (e.message && !/JSON/.test(e.message)) throw e; }
       const m = /\{[\s\S]*\}/.exec(String(out)); try { res = m ? JSON.parse(m[0]) : null; } catch {}
       if (!res) { this.say(b, String(out).trim().slice(0, 1500) || 'I could not work that out. Try rephrasing?'); return; }
       const done = this.apply(res.actions || [], b);
       this.say(b, (res.reply || 'Done.') + (done.failed.length ? '\n\nCouldn\u2019t do: ' + done.failed.join('; ') : ''));
-    }).catch((e) => this.say(b, 'The assistant could not run: ' + e.message + '\nCheck that Claude Code is installed and signed in (Settings \u2192 claude command).', 'system'))
+    }).catch((e) => this.say(b, 'The assistant could not run: ' + e.message + '\n' + (e.hint || 'Pick another agent at the top of this panel, or check Settings \u2192 Agents.'), 'system'))
       .finally(() => { cv.busy = false; this.core.lastJson = ''; this.persist(); this.core.save(); });
   }
   say(b, text, role) { this.conv(b).msgs.push({ role: role || 'assistant', text }); this.core.lastJson = ''; }
 
-  run(prompt) {
+  // One non-interactive call to the chosen agent CLI. It runs in an empty temp folder with tools off / read-only where the CLI allows,
+  // so it can only answer. Resolves with the agent's final text.
+  async run(prompt) {
+    const id = this.pick(), A = id && AGENTS[id];
+    if (!A) { const e = new Error('no agent CLI is installed for it to use.'); e.hint = 'Install one in Settings \u2192 Agents (Claude Code, Codex, Gemini CLI, \u2026).'; throw e; }
+    const s = this.core.settings, h = A.headless, full = D.resolve(commandFor(id, s));
+    if (!full) { const e = new Error(A.label + ' was not found on this computer.'); e.hint = 'Install it or pick another agent at the top of this panel.'; throw e; }
+    // long path: Windows temp folders can be 8.3 short names (C:\Users\NAME~1\...), which agents' file-safety checks reject
+    let tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asterris-asst-')); try { tmp = fs.realpathSync.native(tmp); } catch {}
+    const o = { model: this.model(id) || h.defaultModel || '' };
+    const sys = SYSTEM.replace(/^/, `You are running inside ${A.label}, used only as a text model: do not use tools, read files or run commands.\n`);
+    if (h.systemFile) { o.systemFile = path.join(tmp, 'system.md'); fs.writeFileSync(o.systemFile, sys); }
+    else prompt = `<instructions>\n${sys}\n</instructions>\n\n${prompt}\n\nReply now with ONLY the JSON object described in the instructions.`;
+    if (h.outFile) o.outFile = path.join(tmp, 'answer.txt');
+    // How the request reaches the CLI: on stdin (default), as a file (--prompt-file), or as an argument (-p "<prompt>").
+    // An argument can't carry a long multi-line text through a Windows .cmd shim, so then the request goes in a file
+    // in the (otherwise empty) working folder and the agent is told to read it.
+    if (h.promptFile) { o.promptFile = path.join(tmp, 'request.md'); fs.writeFileSync(o.promptFile, prompt); prompt = ''; }
+    else if (h.promptArg) {
+      if (D.simpleArgsOnly(full) || prompt.length > 24000) { fs.writeFileSync(path.join(tmp, 'request.md'), prompt); o.prompt = 'Read the file request.md in the current folder and do exactly what it says. Reply with only the JSON object it asks for.'; }
+      else o.prompt = prompt;
+      prompt = '';
+    }
+    // sign-in: the assistant uses the CLI's own login unless an API key was picked for it in Settings \u2192 Agents
+    const env = { ...process.env }; for (const k of Object.keys(env)) if (/^CLAUDECODE|^CLAUDE_CODE_/.test(k)) delete env[k];
+    const au = authEnv(id, { auth: s.assistantAgent === id ? s.assistantAuth || 'subscription' : 'subscription' }, this.core.keys, this.home, full);
+    au.unset.forEach((k) => delete env[k]); Object.assign(env, au.env, A.launchEnv || {}, h.env || {});
+    if (au.pre && id === 'codex' && env.OPENAI_API_KEY) await this.exec(full, ['login', '--with-api-key'], env, tmp, env.OPENAI_API_KEY, 60000).catch(() => {});
+    try {
+      let r = await this.exec(full, h.args(o), env, tmp, prompt);
+      if (!r.ok && h.safeArgs && A.argError.test(r.err + r.out)) r = await this.exec(full, h.safeArgs(o), env, tmp, prompt); // older CLI version
+      let text = '';
+      try { text = h.parse(r.out, o.outFile); } catch (e) { throw new Error(A.label + ': ' + e.message); }
+      text = String(text || '').trim();
+      if (!r.ok && !/\{[\s\S]*\}/.test(text)) throw new Error(A.label + ': ' + failText(r));
+      return text;
+    } finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }
+  }
+  exec(full, args, env, cwd, input, ms) {
     return new Promise((resolve, reject) => {
-      const s = this.core.settings, env = { ...process.env };
-      for (const k of Object.keys(env)) if (/^CLAUDECODE|^CLAUDE_CODE_/.test(k)) delete env[k];
-      const args = ['-p', '--output-format', 'json', '--model', s.assistantModel || 'sonnet', '--tools', '', '--no-session-persistence', '--strict-mcp-config', '--system-prompt', SYSTEM];
-      let p; try { p = spawn(s.claudeCommand || 'claude', args, { cwd: os.tmpdir(), env, windowsHide: true, shell: false }); } catch (e) { return reject(e); }
-      let out = '', err = ''; const t = setTimeout(() => { try { p.kill(); } catch {} reject(new Error('timed out after 120s')); }, 120000);
+      let p; try { p = D.spawnCli(full, args, { cwd, env, windowsHide: true }); } catch (e) { return reject(e); }
+      let out = '', err = '', done = false; const t = setTimeout(() => { D.killTree(p); if (!done) { done = true; reject(new Error('timed out after ' + Math.round((ms || 180000) / 1000) + 's')); } }, ms || 180000);
       p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (err += d));
-      p.on('error', (e) => { clearTimeout(t); reject(e); });
-      p.on('close', (code) => { clearTimeout(t); if (code && !out.trim()) reject(new Error((err || 'exit ' + code).trim().slice(0, 400))); else resolve(out); });
-      p.stdin.end(prompt);
+      p.on('error', (e) => { clearTimeout(t); if (!done) { done = true; reject(e); } });
+      p.on('close', (code) => { clearTimeout(t); if (!done) { done = true; resolve({ ok: code === 0, code, out, err }); } });
+      p.stdin.on('error', () => {}); p.stdin.end(input || '');
     });
   }
 
@@ -103,7 +165,7 @@ class Assistant {
         switch (a.do) {
           case 'newWorker': {
             const mine = c.workers.filter((w) => this.onBoard(w)), last = mine[mine.length - 1], x = last ? last.m.x + (last.m.w || 360) + 60 : 60, y = last ? last.m.y : 60;
-            H({ type: 'newWorker', x, y, cwd: a.cwd || undefined }); const w = c.workers[c.workers.length - 1];
+            H({ type: 'newWorker', x, y, cwd: a.cwd || undefined, agent: AGENTS[a.agent] ? a.agent : undefined, keepDefault: true }); const w = c.workers[c.workers.length - 1];
             if (w) { w.m.boardId = this.board; if (a.name) w.m.name = String(a.name).slice(0, 60); } break;
           }
           case 'renameWorker': H({ type: 'rename', id: need(this.worker(a.worker), a.worker).m.id, name: a.name }); break;
@@ -111,6 +173,7 @@ class Assistant {
           case 'restartWorker': H({ type: 'restart', id: need(this.worker(a.worker), a.worker).m.id }); break;
           case 'sendToWorker': H({ type: 'send', id: need(this.worker(a.worker), a.worker).m.id, text: a.text }); break;
           case 'setModel': { const w = need(this.worker(a.worker), a.worker); H({ type: 'setAgent', id: w.m.id, model: a.model != null ? a.model : w.m.model, effort: a.effort != null ? a.effort : w.m.effort, ultracode: w.m.ultracode }); break; }
+          case 'setAgent': { const w = need(this.worker(a.worker), a.worker); if (!AGENTS[a.agent]) throw new Error('unknown agent ' + a.agent); H({ type: 'setAgent', id: w.m.id, agent: a.agent }); break; }
           case 'setView': H({ type: 'setView', id: need(this.worker(a.worker), a.worker).m.id, view: a.view }); break;
           case 'link': H({ type: 'link', from: need(this.worker(a.from), a.from).m.id, to: need(this.worker(a.to), a.to).m.id, kind: a.kind === 'colleague' ? 'colleague' : 'slave' }); break;
           case 'unlink': { const f = need(this.worker(a.from), a.from).m.id, t = need(this.worker(a.to), a.to).m.id; c.links = c.links.filter((l) => !((l.from === f && l.to === t) || (l.from === t && l.to === f))); break; }

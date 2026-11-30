@@ -6,7 +6,7 @@
 var SITE = 'https://www.asterriscode.com';
 var SUPABASE_URL = 'https://hkizjlahyyixzwjmtxev.supabase.co';
 var SUPABASE_KEY = 'sb_publishable_RF0-htj6j7on8N0MyI9qlw_f7-C-ReL';
-var LS = { mode: 'asterris-mode', pushed: 'asterris-cloud-pushed', synced: 'asterris-cloud-user' };
+var LS = { mode: 'asterris-mode', pushed: 'asterris-cloud-pushed', synced: 'asterris-cloud-user', upsell: 'asterris-upsell-shown' };
 function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } }
 function mk(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
@@ -15,6 +15,12 @@ function toast(t) { if (window.AsterisToast) AsterisToast(t); }
 function openSite(path) { try { window.open(SITE + path, '_blank'); } catch (e) { } }
 
 var sb = null, user = null, overlay = null;
+// Canvas sync is a paid feature: Pro ($4.99/month) or Premium (stored as "advanced"). The database enforces it too.
+var PAID = { pro: 1, advanced: 1, premium: 1 }, PRO_PRICE = '$4.99/month', plan = null;
+function loadPlan() {
+  if (!sb || !user) return Promise.resolve(null);
+  return sb.from('profiles').select('plan').eq('id', user.id).maybeSingle().then(function (r) { plan = r.error ? null : ((r.data && r.data.plan) || 'local'); return plan; }, function () { plan = null; return null; });
+}
 
 /* ---------- start screen ---------- */
 function screen(view, msg) {
@@ -22,9 +28,9 @@ function screen(view, msg) {
   var logo = mk('img', 'ag-logo'); logo.src = 'logo.png'; logo.alt = ''; box.appendChild(logo);
   if (view === 'choose') {
     box.append(mk('h2', null, 'Welcome to Asterris'), mk('p', null, 'Your agents always run on this computer. Choose where your canvas is saved.'));
-    var cloud = mk('button', 'ag-opt'); cloud.innerHTML = '<b>Sign in</b><span>Save your canvas to your account and open it on any computer.</span>';
+    var cloud = mk('button', 'ag-opt'); cloud.innerHTML = '<b>Sign in</b><span>Sync your canvas to your account and open it on any computer (Pro, ' + PRO_PRICE + ').</span>';
     cloud.onclick = function () { screen('signin'); };
-    var local = mk('button', 'ag-opt'); local.innerHTML = '<b>Continue locally</b><span>Nothing leaves this computer. No account needed.</span>';
+    var local = mk('button', 'ag-opt'); local.innerHTML = '<b>Continue locally</b><span>Free. Nothing leaves this computer. No account needed.</span>';
     local.onclick = function () { set(LS.mode, 'local'); close(); paintRail(); };
     box.append(cloud, local);
   } else if (view === 'signin') {
@@ -57,6 +63,15 @@ function screen(view, msg) {
     load.onclick = function () { close(); applyCloud(pendingCloud); };
     keep.onclick = function () { close(); set(LS.synced, user.id); pushNow(true); };
     box.append(load, keep);
+  } else if (view === 'upgrade') { // signed in on the free plan
+    box.append(mk('h2', null, 'Canvas sync is part of Pro'), mk('p', null, 'You’re signed in. Pro (' + PRO_PRICE + ') keeps your canvas in sync with your account, so you can open it on any computer. Without it, everything keeps working on this computer.'));
+    var see = mk('button', 'ag-opt'); see.innerHTML = '<b>See Pro</b><span>' + PRO_PRICE + ' · opens asterriscode.com</span>';
+    see.onclick = function () { openSite('/account.html?upgrade=pro'); };
+    var again = mk('button', 'ag-opt'); again.innerHTML = '<b>I’ve upgraded</b><span>Check my plan again</span>';
+    again.onclick = function () { close(); startSync(true); };
+    var stay = mk('button', 'ag-opt'); stay.innerHTML = '<b>Keep working on this computer</b><span>Upgrade any time from the account button in the left bar.</span>';
+    stay.onclick = function () { close(); };
+    box.append(see, again, stay);
   }
   overlay.appendChild(box); document.body.appendChild(overlay);
 }
@@ -72,7 +87,7 @@ function layout() {
 }
 var lastSig = '', pushTimer = 0, syncing = false, pendingCloud = null, status = 'idle';
 function pushNow(force) {
-  if (!sb || !user || get(LS.mode) !== 'cloud') return; var l = layout(); if (!l) return;
+  if (!sb || !user || get(LS.mode) !== 'cloud' || !PAID[plan]) return; var l = layout(); if (!l) return;
   var sig = JSON.stringify(l); if (!force && sig === lastSig) return;
   var savedAt = new Date().toISOString(); status = 'saving'; paintRail();
   sb.from('canvases').upsert({ user_id: user.id, data: { layout: l, savedAt: savedAt }, device: navigator.platform || '', updated_at: savedAt }).then(function (r) {
@@ -87,6 +102,17 @@ function applyCloud(row) {
 }
 function startSync(justSignedIn) {
   if (!sb || !user || syncing) return; syncing = true;
+  loadPlan().then(function (p) {
+    if (p == null) { syncing = false; status = 'error'; paintRail(); return; } // couldn't reach the account: try again next launch
+    if (!PAID[p]) { // free plan: stay signed in, keep everything on this computer
+      syncing = false; status = 'locked'; paintRail();
+      if (justSignedIn || get(LS.upsell) !== user.id) { set(LS.upsell, user.id); screen('upgrade'); }
+      return;
+    }
+    status = 'idle'; paintRail(); syncCanvas(justSignedIn);
+  });
+}
+function syncCanvas(justSignedIn) {
   sb.from('canvases').select('data, updated_at').eq('user_id', user.id).maybeSingle().then(function (r) {
     var row = r.data, local = layout(), firstHere = get(LS.synced) !== user.id;
     if (!row) { pushNow(true); }
@@ -108,7 +134,7 @@ function paintRail() {
   if (mode === 'cloud' && user) {
     if (m.avatar_url) { var img = mk('img'); img.src = m.avatar_url; img.referrerPolicy = 'no-referrer'; img.alt = ''; b.appendChild(img); } else b.appendChild(document.createTextNode((user.email || '?')[0].toUpperCase()));
     b.appendChild(mk('i', 'ag-dot s-' + status));
-    b.dataset.tip = (m.full_name || user.email) + ' · ' + ({ saving: 'saving to cloud…', saved: 'saved to cloud', error: 'cloud save failed', idle: 'cloud save on' }[status]);
+    b.dataset.tip = (m.full_name || user.email) + ' · ' + ({ saving: 'saving to cloud…', saved: 'saved to cloud', error: 'cloud save failed', idle: 'cloud save on', locked: 'canvas sync needs Pro (' + PRO_PRICE + ')' }[status]);
   } else { b.appendChild(document.createTextNode('☁')); b.dataset.tip = 'Working locally · click to sign in and save to the cloud'; }
 }
 function accountMenu() {
@@ -117,10 +143,11 @@ function accountMenu() {
   var menu = mk('div', 'ag-menu'), r = document.querySelector('.ag-me').getBoundingClientRect();
   menu.style.left = (r.right + 8) + 'px'; menu.style.bottom = (window.innerHeight - r.bottom) + 'px';
   menu.appendChild(mk('div', 'ag-mhead', user.email));
-  menu.appendChild(mk('div', 'ag-mstat', { saving: 'Saving…', saved: 'All changes saved to your account', error: 'Couldn’t save. Will retry automatically', idle: 'Changes save automatically' }[status]));
-  [['Account on the website', function () { openSite('/account.html'); }],
+  menu.appendChild(mk('div', 'ag-mstat', { saving: 'Saving…', saved: 'All changes saved to your account', error: 'Couldn’t save. Will retry automatically', idle: 'Changes save automatically', locked: 'Canvas sync is part of Pro (' + PRO_PRICE + '). Your canvas stays on this computer.' }[status]));
+  (status === 'locked' ? [['Upgrade to Pro (' + PRO_PRICE + ')', function () { openSite('/account.html?upgrade=pro'); }], ['Check my plan again', function () { startSync(true); }]] : []).concat([
+   ['Account on the website', function () { openSite('/account.html'); }],
    ['Work locally (stop cloud save)', function () { set(LS.mode, 'local'); paintRail(); toast('Cloud save off: working locally'); }],
-   ['Sign out', function () { sb.auth.signOut().then(function () { user = null; set(LS.mode, null); set(LS.synced, null); paintRail(); screen('choose'); }); }]].forEach(function (it) {
+   ['Sign out', function () { sb.auth.signOut().then(function () { user = null; plan = null; status = 'idle'; set(LS.mode, null); set(LS.synced, null); paintRail(); screen('choose'); }); }]]).forEach(function (it) {
     var d = mk('div', 'ag-mitem', it[0]); d.onclick = function () { menu.remove(); it[1](); }; menu.appendChild(d);
   });
   document.body.appendChild(menu);

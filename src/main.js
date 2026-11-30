@@ -1,4 +1,4 @@
-process.env.ASTERRIS_HOME = require('path').join(require('os').homedir(), '.asterris-desktop'); // canvas, workers and keys live here
+process.env.ASTERRIS_HOME = process.env.ASTERRIS_HOME || require('path').join(require('os').homedir(), '.asterris-desktop'); // canvas, workers and keys live here
 const { app, BrowserWindow, ipcMain, nativeTheme, shell } = require('electron');
 const path = require('path');
 const { Core } = require('./core/core');

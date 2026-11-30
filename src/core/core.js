@@ -6,26 +6,43 @@ const { Terminal } = require('@xterm/headless');
 const { Hub } = require('./hub');
 const { Assistant } = require('./assistant');
 const { History } = require('./history');
-const { AGENTS, scan: scanAgents, authEnv } = require('./agents');
+const { AGENTS, scan: scanAgents, authEnv, install: installAgent, commandFor, q } = require('./agents');
+const D = require('./detect');
 const { Keys } = require('./keys');
 
 const ROOT = process.env.ASTERRIS_HOME || path.join(os.homedir(), '.asterris-main');
 const BUS = path.join(ROOT, 'bus'), STATE = path.join(ROOT, 'state.json');
 fs.mkdirSync(BUS, { recursive: true });
 const uid = () => crypto.randomUUID();
-const DEF_SETTINGS = { claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : (process.env.SHELL || 'bash'),
+const DEF_SETTINGS = { claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : D.userShell(),
   defaultFolder: os.homedir(), defaultCols: 110, defaultRows: 34, sendIntroPrompt: true, autoTrustFolders: true, restoreLastCanvas: true, autoStartWorker: true, theme: 'dark',
-  autoSelfReview: false, selfReviewEveryTurns: 6, autoReportIdleSlaves: true, maxAutoPromptsPerHour: 30 };
+  autoSelfReview: false, selfReviewEveryTurns: 6, autoReportIdleSlaves: true, maxAutoPromptsPerHour: 30,
+  enabledAgents: null, agentsSetupDone: false }; // enabledAgents: ids picked in the setup wizard (null = every installed agent)
 
-const NEEDS = /Enter to confirm|Esc to cancel|Do you want to|trust this folder|Do you trust|Yes, proceed|Press Enter|to select ·|Esc to exit/i;
-const IDLE = /\? for shortcuts|shift\+tab to cycle|bypass permissions on|accept edits on|plan mode on|for shortcuts/i;
 const SHELL = /^PS [^\r\n>]*>/;
+// folder-trust prompts across agent CLIs, and the option that trusts this folder
+const TRUST_Q = /trust this folder|Do you trust the (files|contents)|trust the files in this|trust the following (folders|directories)|Adding a new directory|(project|directory|folder|workspace) you created or one you trust|trust this (directory|workspace|project)/i;
+const TRUST_YES = /^\s*(?:[>❯›●▶→]\s*)?(?:\d+[.)]\s*)?(Yes\b|Trust (this )?(folder|directory|workspace)\b|Trust\s*$)/i;
+// footer hints that mean a selection menu is open (Claude Code, Codex, Gemini CLI, Copilot, Cursor...)
+const DIALOG_FOOT = /Enter to confirm|Esc to cancel|to select|Esc to exit|Enter to select|enter select|esc back|↑\/?↓ to (navigate|move)|Use arrow keys/i;
 const COLORS = 7;
+// A folder-trust menu at the bottom of the screen: the question, then options with one highlighted and a "Yes / Trust" option
+// close to it. (A conversation that merely mentions "trust this folder" doesn't count.)
+function trustPrompt(t) {
+  const lines = t.split('\n').slice(-24).map((l) => l.replace(/[│┃|╭╮╰╯]/g, ' '));
+  const qi = lines.findIndex((l) => TRUST_Q.test(l)); if (qi < 0) return null; // the question (options like "Yes, I trust this folder" come after it)
+  const cur = lines.findIndex((l, i) => i > qi && /^\s*[>❯›●▶→]\s*\S/.test(l));
+  const yes = lines.findIndex((l, i) => i > qi && TRUST_YES.test(l) && !/parent|don.?t|\bnot\b|\bno,|always/i.test(l));
+  if (cur < 0 || yes < 0 || Math.abs(yes - cur) > 6) return null;
+  return { cur, yes };
+}
 
 class Worker {
   constructor(m, core) {
     this.m = m; this.core = core; this.state = 'Queued'; this.queue = []; this.pty = null; this.lastOutput = 0; this.startedAt = 0; this.introSent = false; this.lastTrust = 0;
     this.term = new Terminal({ cols: m.cols, rows: m.rows, scrollback: 400, allowProposedApi: true });
+    // OSC 7501 program status (ESC ] 7501 ; state=working|blocked|idle|done|error|clear [:kind=...] :app=... BEL)
+    try { this.term.parser.registerOscHandler(7501, (d) => { const o = {}; String(d).split(':').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i)] = kv.slice(i + 1); }); this.prog = o.state && o.state !== 'clear' ? { ...o, at: Date.now() } : null; return true; }); } catch {}
   }
   get busDir() { return path.join(BUS, this.m.id); }
   screenText() {
@@ -34,8 +51,9 @@ class Worker {
     while (out.length && !out[out.length - 1].trim()) out.pop();
     return out.slice(-this.m.rows * 2).join('\n');
   }
-  start() {
-    this.stop();
+  // opts.safe: plain arguments (the CLI rejected newer flags); opts.fresh: new conversation (nothing to resume); opts.retry: automatic retry
+  start(opts) {
+    opts = opts || {}; this.stop(); if (!opts.retry) this.retried = false;
     const s = this.core.settings; fs.mkdirSync(path.join(this.busDir, 'figures'), { recursive: true });
     // Project folder missing on this computer (e.g. a canvas opened from the cloud): try to fetch it from its git remote first.
     if (!fs.existsSync(this.m.cwd || '') && this.m.repo && this.m.repo.remote) {
@@ -47,23 +65,37 @@ class Worker {
     const cwd = fs.existsSync(this.m.cwd) ? this.m.cwd : os.homedir(); this.m.cwd = cwd;
     // which agent CLI this worker runs (Claude Code, Codex, Gemini CLI...); see agents.js
     const agentId = AGENTS[this.m.agent] ? this.m.agent : 'claude', A = AGENTS[agentId]; this.m.agent = agentId;
-    const resumed = agentId === 'claude' ? this.core.sessionExists(this.m.sessionId) : !!this.m.agentStarted; this.resumed = resumed;
-    let args = A.args(this.m, { resumed, busDir: this.busDir, cwd });
+    const resumed = !opts.fresh && (A.hasSession ? !!A.hasSession(this.m, this.core) : !!this.m.agentStarted); this.resumed = resumed;
+    if (!resumed) { this.m.agentSessionId = ''; this.m.agentStartedAt = Date.now(); } // a new conversation
+    else if (A.findSession && !this.m.agentSessionId) { // agents without a session id up front: find the conversation this worker started
+      try { const claimed = new Set(this.core.workers.filter((w) => w !== this).map((w) => w.m.agentSessionId).filter(Boolean)); this.m.agentSessionId = A.findSession(this.m, claimed, { home: ROOT }) || ''; } catch {}
+    }
+    let args = A.args(this.m, { resumed, busDir: this.busDir, cwd, safe: !!(opts.safe || this.m.safeArgs), autoTrust: !!s.autoTrustFolders, home: ROOT });
     const extra = agentId === 'claude' ? s.extraClaudeArgs : s[agentId + 'ExtraArgs']; if (extra && extra.trim()) args += ' ' + extra.trim();
-    const command = agentId === 'claude' ? s.claudeCommand : (s[agentId + 'Command'] || agentId);
+    const command = this.core.commandPath(agentId);
     const env = { ...process.env }; for (const k of Object.keys(env)) if (/^CLAUDECODE|^CLAUDE_CODE_/.test(k)) delete env[k];
-    const au = authEnv(agentId, this.m, this.core.keys, ROOT); au.unset.forEach((k) => delete env[k]); Object.assign(env, au.env); // subscription vs API key
-    const win = process.platform === 'win32', cmd = (win ? au.pre : '') + `& '${command.replace(/'/g, "''")}' ${args}`;
-    this.term.reset(); this.term.resize(this.m.cols, this.m.rows);
+    if (A.launchEnv) Object.assign(env, A.launchEnv);
+    const au = authEnv(agentId, this.m, this.core.keys, ROOT, command); au.unset.forEach((k) => delete env[k]); Object.assign(env, au.env); // subscription vs API key
+    const win = process.platform === 'win32', cmd = au.pre + (win ? '& ' : '') + q(command) + ' ' + args;
+    this.term.reset(); this.term.resize(this.m.cols, this.m.rows); this.prog = null;
     try {
-      this.pty = pty.spawn(s.shell, win ? ['-NoLogo', '-NoExit', '-ExecutionPolicy', 'Bypass', '-Command', cmd] : ['-lc', `${au.pre}${command} ${args}`],
+      this.pty = pty.spawn(s.shell, win ? ['-NoLogo', '-NoExit', '-ExecutionPolicy', 'Bypass', '-Command', cmd] : ['-lc', cmd],
         { name: 'xterm-256color', cols: this.m.cols, rows: this.m.rows, cwd, env });
       const me = this.pty;
       me.onData((d) => { this.term.write(d); this.lastOutput = Date.now(); });
-      me.onExit(() => { if (this.pty === me) { this.pty = null; this.state = 'Exited'; } });
+      me.onExit(() => { if (this.pty === me) { this.pty = null; this.state = 'Exited'; this.maybeRetry(); } });
       this.state = 'Starting'; this.startedAt = Date.now(); this.introSent = false; this.m.agentStarted = true;
       if (this.m.ultracode && agentId === 'claude') this.queue.unshift({ kind: 'ultracode', text: '/ultracode on' });
     } catch (e) { this.state = 'Exited'; this.term.write(`\x1b[31mFailed to start: ${e.message}\x1b[0m\r\n`); }
+  }
+  // A CLI that refuses its arguments (an older version) or can't find the conversation to resume quits right away:
+  // start it once more with plain arguments / a new conversation instead of leaving a dead worker.
+  maybeRetry() {
+    const A = AGENTS[this.m.agent] || AGENTS.claude, t = this.screenText(), hit = A.argError && A.argError.exec(t);
+    if (this.retried || !hit || Date.now() - this.startedAt > 25000) return false;
+    this.retried = true; const session = /session/i.test(hit[0]); if (!session) this.m.safeArgs = true;
+    this.core.addLog(`${this.m.name}: ${A.label} ${session ? 'had no conversation to resume, starting a new one' : 'rejected an option, retrying with basic options'}`);
+    setTimeout(() => this.start({ safe: !session, fresh: session, retry: true }), 500); return true;
   }
   noSource() {
     this.m.noSource = true; this.state = 'NoSource';
@@ -77,7 +109,15 @@ class Worker {
   updateState() {
     if (!this.pty) return; const now = Date.now(), t = this.screenText(), last = (t.trimEnd().split('\n').pop() || '').trim(), quiet = now - this.lastOutput > 700;
     const A = AGENTS[this.m.agent] || AGENTS.claude, tail = t.split('\n').slice(-14).join('\n'); // prompts/footers live at the bottom of the screen
-    if (SHELL.test(last)) this.state = 'Shell';
+    if (SHELL.test(last)) { this.state = 'Shell'; if (this.maybeRetry()) return; }
+    else if (quiet && trustPrompt(t)) { this.state = 'NeedsInput'; this.autoTrust(t, now); }
+    else if (this.prog && this.prog.at >= this.startedAt) { // the agent reports its own state: trust it over screen text
+      const ps = this.prog.state;
+      if (ps === 'working') this.state = 'Busy';
+      else if (ps === 'blocked') this.state = 'NeedsInput';
+      else if (quiet && now - this.startedAt > 2000) this.state = 'Idle'; // idle / done / error
+    }
+    else if (A.needsFirst && A.needs.test(tail)) { this.state = 'NeedsInput'; } // e.g. Copilot shows "Esc to cancel" in both
     else if (A.busy.test(tail)) this.state = 'Busy';
     else if (A.needs.test(this.m.agent === 'claude' || !this.m.agent ? t : tail)) { this.state = 'NeedsInput'; if (quiet) this.autoTrust(t, now); }
     else if (A.idle.test(tail)) { if (quiet && now - this.startedAt > 2000) this.state = 'Idle'; }
@@ -91,10 +131,12 @@ class Worker {
     }
     if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500) { const q = this.queue.shift(); this.sendPrompt(q.text); this.core.hub.onSent(this, q); this.state = 'Busy'; }
   }
+  // Answer "do you trust this folder?" prompts (Claude Code, Codex, Gemini CLI, Qwen Code, Cursor, Copilot... ask on first run in a folder).
+  // Only picks an option that trusts exactly this folder: never parent folders, sandbox/admin setup or anything else.
   autoTrust(t, now) {
-    if (!this.core.settings.autoTrustFolders || now - this.lastTrust < 4000 || !/trust this folder|Do you trust the files|Adding a new directory|a directory you created or one you trust/i.test(t) || !t.includes('Enter to confirm')) return;
-    const lines = t.split('\n'); const yes = lines.findIndex((l) => /^\s*(?:[>❯]\s*)?(?:\d+\.\s*)?Yes\b/i.test(l)), cur = lines.findIndex((l) => /^\s*[>❯]\s+\S/.test(l));
-    if (yes < 0) return; this.lastTrust = now; const downs = cur >= 0 && cur < yes ? yes - cur : 0, p = this.pty;
+    if (!this.core.settings.autoTrustFolders || now - this.lastTrust < 4000) return;
+    const tp = trustPrompt(t); if (!tp) return;
+    this.lastTrust = now; const downs = tp.cur < tp.yes ? tp.yes - tp.cur : 0, p = this.pty;
     (async () => { for (let i = 0; i < downs; i++) { p.write('\x1b[B'); await new Promise((r) => setTimeout(r, 200)); } setTimeout(() => p.write('\r'), 200); })();
   }
   resize(c, r) { c = Math.min(400, Math.max(40, c)); r = Math.min(200, Math.max(10, r)); if (c === this.m.cols && r === this.m.rows) return; this.m.cols = c; this.m.rows = r; this.term.resize(c, r); try { this.pty?.resize(c, r); } catch {} }
@@ -105,8 +147,13 @@ class Core {
     this.settings = { ...DEF_SETTINGS }; this.workers = []; this.links = []; this.elements = []; this.boards = [{ id: 'main', name: 'Canvas 1', x: 0, y: 0, z: 1 }];
     this.keys = new Keys(ROOT); this.hub = new Hub(this); this.history = new History(this); this.assistant = new Assistant(this, ROOT); this.activeBoard = 'main'; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
     this.load(); this.rescanAgents();
-    if (!this.workers.length && this.settings.autoStartWorker) this.addWorker(60, 60);
-    this.workers.forEach((w) => { if (!w.pty) w.start(); });
+    // Start workers once PATH matches the user's terminal (apps opened from the macOS Dock don't get it); never wait more than a few seconds.
+    const go = () => {
+      if (this.booted) return; this.booted = true;
+      if (!this.workers.length && this.settings.autoStartWorker && this.settings.agentsSetupDone) this.addWorker(60, 60); // first run: the setup wizard starts it
+      this.workers.forEach((w) => { if (!w.pty && w.state === 'Queued') w.start(); });
+    };
+    Promise.race([D.refreshPath(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {}).then(go);
     this.timer = setInterval(() => this.tick(), 400);
   }
   onState(cb) { this.listeners.add(cb); this.lastJson = ''; }
@@ -164,6 +211,12 @@ class Core {
     if (!res.ok) { w.term.write('\x1b[31m' + res.err.split('\n').filter(Boolean).slice(-2).join('\r\n') + '\x1b[0m\r\n'); return null; }
     w.term.write('\x1b[32mDownloaded the project.\x1b[0m\r\n'); this.addLog(`Cloned ${r.remote} for ${w.m.name}`); return sub(target);
   }
+  // the executable to launch for an agent: the exact file the last scan found, else whatever the PATH resolves now
+  commandPath(id) {
+    const cmd = commandFor(id, this.settings), row = this.agentScan && this.agentScan.agents.find((r) => r.id === id);
+    if (row && row.path && row.command === cmd && fs.existsSync(row.path)) return row.path;
+    return D.resolve(cmd) || cmd;
+  }
   claudeDir() { return path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects'); }
   sessionPath(id) { try { const base = this.claudeDir(); for (const d of fs.readdirSync(base)) { const p = path.join(base, d, id + '.jsonl'); if (fs.existsSync(p)) return p; } } catch {} return null; }
   sessionExists(id) { return !!this.sessionPath(id); }
@@ -171,7 +224,21 @@ class Core {
     const peers = this.links.filter((l) => l.from === w.m.id || l.to === w.m.id).map((l) => this.find(l.from === w.m.id ? l.to : l.from)?.m.name).filter(Boolean);
     return `You are "${w.m.name}", a worker on an Asterris canvas.${peers.length ? ' Connected to: ' + peers.join(', ') + '.' : ''}\nTo show something on the canvas write JSON files into ${path.join(w.busDir, 'figures')}. First read index.json there (elements linked to you). <elementId>.json updates an element; new-<anything>.json creates one, e.g. {"kind":"figure","title":"Result","data":{...}}. A figure's data can be a chart {"chartType":"bar|line|pie|scatter","labels":[..],"series":[{"name":"n","values":[..]}]}, or {"svg":"<svg>"}, {"image":"url"}, or {"text":"...","caption":"..."}. Write files atomically.` + this.hub.introExtra(w) + ` Reply briefly to confirm you understand.`;
   }
-  rescanAgents() { scanAgents(this.settings).then((r) => { this.agentScan = r; this.lastJson = ''; }).catch(() => {}); }
+  rescanAgents() {
+    if (this.agentScan) this.agentScan = { ...this.agentScan, scanning: true }; this.lastJson = '';
+    const n = (this.scanN = (this.scanN || 0) + 1);
+    scanAgents(this.settings).then((r) => { if (n === this.scanN) { this.agentScan = r; this.lastJson = ''; } }).catch(() => { if (this.agentScan) this.agentScan.scanning = false; });
+  }
+  // run an agent's official install command (from the setup wizard), then rescan
+  installAgent(id) {
+    this.installs = this.installs || {}; if (!AGENTS[id] || (this.installs[id] && this.installs[id].state === 'running')) return;
+    const job = (this.installs[id] = { state: 'running', tail: '', at: Date.now() }); this.addLog(`Installing ${AGENTS[id].label}`);
+    installAgent(id, (t) => { job.tail = (job.tail + t).slice(-4000); this.lastJson = ''; }).then((ok) => {
+      job.state = ok ? 'done' : 'error'; job.tail = job.tail.split(/\r?\n/).filter((l) => l.trim()).slice(-8).join('\n');
+      this.listeners.forEach((cb) => cb({ type: 'toast', text: ok ? `${AGENTS[id].label} installed` : `Couldn't install ${AGENTS[id].label} (details in the setup window)` }));
+      this.lastJson = ''; this.rescanAgents();
+    });
+  }
   chat(w) {
     if (w.m.agent && w.m.agent !== 'claude') return []; // only Claude Code keeps a readable transcript; others show their terminal
     const e = this.chatTurns.get(w.m.id) || {}; if (Date.now() - (e.checked || 0) < 500) return e.turns || [];
@@ -207,12 +274,28 @@ class Core {
   dialog(scr, shell) {
     if (shell || !scr.trim()) return null;
     const lines = scr.split('\n').map((l) => l.replace(/[│─╭╮╰╯┃━┌┐└┘|]/g, ' ').trimEnd()); while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-    const fi = lines.map((l) => /Enter to confirm|Esc to cancel|to select|Esc to exit|Enter to select/i.test(l)).lastIndexOf(true); if (fi < 0) return null;
-    const opts = [], re = /^\s*([❯>›]\s*)?(\d{1,2})[.)]\s+(.+)$/; let sel = 0;
-    for (let i = Math.max(0, fi - 14); i < fi; i++) { const m = re.exec(lines[i]); if (m) { if (m[1]) sel = opts.length; opts.push({ label: m[3].trim(), selected: !!m[1] }); } }
-    if (!opts.length) return null;
-    const body = lines.slice(Math.max(0, fi - 14), fi).filter((l) => !re.test(l) && l.trim()).join('\n');
-    return { title: (body.split('\n')[0] || 'Claude').trim(), body, options: opts, kind: 'choice', selectedIndex: sel };
+    const re = /^\s*([❯>›●▶→]\s*)?(\d{1,2})[.)]\s+(.+)$/;
+    let fi = lines.map((l) => DIALOG_FOOT.test(l)).lastIndexOf(true);
+    if (fi < 0) { // no footer hint (e.g. Gemini CLI's trust prompt): a highlighted numbered option near the bottom still means a choice is open
+      const sl = lines.map((l) => /^\s*[❯›●▶→]\s*\d{1,2}[.)]\s+\S/.test(l)).lastIndexOf(true);
+      if (sl < 0 || sl < lines.length - 12) return null;
+      fi = sl; while (fi < lines.length && (re.test(lines[fi]) || !lines[fi].trim())) fi++;
+    }
+    const opts = []; let sel = 0, top = Math.max(0, fi - 14), optLines = new Set();
+    const hits = []; for (let i = top; i < fi; i++) { const m = re.exec(lines[i]); if (m) hits.push({ i, m }); }
+    const groups = []; hits.forEach((h) => { const g = groups[groups.length - 1]; if (g && h.i - g[g.length - 1].i <= 2) g.push(h); else groups.push([h]); });
+    const grp = groups.find((g) => g.some((h) => h.m[1])) || groups[groups.length - 1] || [], gi = groups.indexOf(grp);
+    if (gi > 0) top = groups[gi - 1][groups[gi - 1].length - 1].i + 1; // the question text starts after any earlier numbered list
+    grp.forEach((h) => { if (h.m[1]) sel = opts.length; opts.push({ label: h.m[3].trim(), selected: !!h.m[1] }); optLines.add(h.i); });
+    if (!opts.length) { // unnumbered menu (e.g. Claude Code's folder-trust prompt): the run of short lines just above the footer, one highlighted
+      let e = fi - 1; while (e >= top && !lines[e].trim()) e--;
+      let b = e; while (b - 1 >= top && lines[b - 1].trim() && e - b < 8) b--;
+      const hl = /^\s*[❯>›●▶→]\s+(\S.*)$/, block = lines.slice(b, e + 1);
+      if (block.length < 2 || block.filter((l) => hl.test(l)).length !== 1 || block.some((l) => l.trim().length > 100)) return null;
+      block.forEach((l, i) => { const m = hl.exec(l); if (m) sel = i; opts.push({ label: (m ? m[1] : l).trim(), selected: !!m }); optLines.add(b + i); });
+    }
+    const body = lines.slice(top, fi).filter((l, i) => !optLines.has(top + i) && l.trim()).join('\n');
+    return { title: (body.split('\n')[0] || 'Choose an option').trim(), body, options: opts, kind: 'choice', selectedIndex: sel };
   }
   pollFigures() {
     for (const w of this.workers) {
@@ -267,7 +350,7 @@ class Core {
           board: m.boardId, x: m.x, y: m.y, w: m.w, h: m.h, color: m.colorIndex, out: this.clean(scr, 40),
           last: scr.split('\n').map((l) => l.trim()).filter((l) => l.length > 3 && ![...l].every((c) => '─━│|╭╮╰╯ '.includes(c))).pop() || '' };
       }),
-      events: this.hub.events.slice(-300), groups: this.hub.groups(), agents: this.agentScan || null, apiKeys: this.keys.state(), git: this.hub.gitState(), diffs: this.hub.diffs.state(), links: this.links, elements: this.elements, ...this.assistant.state(), history: this.history.state(), screen: this.detail === 0 ? screen : '', title: '', routines: [], proposals: [], log: this.log.slice(-200), settings: this.settings };
+      events: this.hub.events.slice(-300), groups: this.hub.groups(), agents: this.agentScan || null, agentInstalls: this.installs || {}, apiKeys: this.keys.state(), git: this.hub.gitState(), diffs: this.hub.diffs.state(), links: this.links, elements: this.elements, ...this.assistant.state(), history: this.history.state(), screen: this.detail === 0 ? screen : '', title: '', routines: [], proposals: [], log: this.log.slice(-200), settings: this.settings };
     const j = JSON.stringify(s); if (j === this.lastJson) return; this.lastJson = j; this.listeners.forEach((cb) => cb(s));
   }
   handle(r) {
@@ -281,14 +364,30 @@ class Core {
     { const hr = this.hub.handle(r); if (hr === 'noSave') return; if (hr) { this.save(); this.tick(); return; } }
     switch (r.type) {
       case 'select': if (W()) this.selected = r.id; break;
-      case 'newWorker': { if (r.agent && AGENTS[r.agent]) this.settings.defaultAgent = r.agent; const w = this.addWorker(r.x ?? 0, r.y ?? 0, r.cwd || undefined, r.agent); this.selected = w.m.id; break; }
+      case 'newWorker': { if (r.agent && AGENTS[r.agent] && !r.keepDefault) this.settings.defaultAgent = r.agent; const w = this.addWorker(r.x ?? 0, r.y ?? 0, r.cwd || undefined, r.agent); this.selected = w.m.id; break; }
       case 'rescanAgents': this.rescanAgents(); return;
+      case 'installAgent': this.installAgent(r.id); return;
+      case 'assistantAgent': { // which agent CLI (and model / sign-in) the canvas assistant uses
+        const s = this.settings, prev = this.assistant.pick();
+        if (r.agent && AGENTS[r.agent]) { s.assistantAgent = r.agent; if (r.agent !== prev) { if (r.model == null) s.assistantModel = ''; if (r.auth == null) s.assistantAuth = 'subscription'; } }
+        if (r.model != null) s.assistantModel = String(r.model);
+        if (r.auth != null) s.assistantAuth = String(r.auth);
+        break;
+      }
+      case 'agentsSetup': { // the setup wizard's choices
+        this.settings.enabledAgents = (Array.isArray(r.enabled) ? r.enabled : []).filter((id) => AGENTS[id]);
+        if (AGENTS[r.defaultAgent]) this.settings.defaultAgent = r.defaultAgent;
+        else if (this.settings.enabledAgents.length) this.settings.defaultAgent = this.settings.enabledAgents[0];
+        this.settings.agentsSetupDone = true;
+        if (!this.workers.length && this.settings.autoStartWorker && this.settings.enabledAgents.length) { const w = this.addWorker(60, 60); this.selected = w.m.id; }
+        break;
+      }
       case 'setApiKey': { const err = this.keys.set(r.provider, r.key); this.listeners.forEach((cb) => cb({ type: 'toast', text: err || (r.key ? 'API key saved (encrypted on this computer)' : 'API key removed') })); this.lastJson = ''; this.tick(); return; }
       case 'closeWorker': { const w = W(); if (w) { w.stop(); this.workers = this.workers.filter((x) => x !== w); this.links = this.links.filter((l) => l.from !== r.id && l.to !== r.id); } break; }
       case 'rename': if (W() && String(r.name || '').trim()) W().m.name = r.name.trim(); break;
       case 'input': W()?.input(r.data); break;
       case 'send': if (W() && String(r.text || '').trim()) W().queue.push({ kind: 'user', text: this.hub.withMentions(W(), r.text.trim()), display: r.text.trim() }); break;
-      case 'restart': W()?.start(); break;
+      case 'restart': if (W()) { W().m.safeArgs = false; W().start(); } break; // a manual restart tries the full options again
       case 'setColor': if (W()) W().m.colorIndex = +r.color || 0; break;
       case 'moveWorker': { const w = W(); if (w) { w.m.x = r.x; w.m.y = r.y; if (typeof r.w === 'number') w.m.w = r.w; if (typeof r.h === 'number') w.m.h = r.h; } break; }
       case 'setAgent': {
@@ -355,4 +454,4 @@ class Core {
   }
   shutdown() { this.save(); this.workers.forEach((w) => w.stop()); clearInterval(this.timer); }
 }
-module.exports = { Core };
+module.exports = { Core, Worker };

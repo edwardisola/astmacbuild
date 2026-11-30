@@ -1,12 +1,28 @@
 (function(){
 'use strict';
-var io=null,seen={},root,list,think,input,chips,chipBox,toggle,peek,built=false,open=false,lastSig='',
+var io=null,seen={},root,list,think,input,chips,chipBox,toggle,peek,built=false,open=false,lastSig='',agSel,mdSel,pickSig='',
     SUGGEST=['Add a chart for Worker 1','Open a browser','Switch to dusk theme'];
 function mk(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e;}
+function post_(m){try{if(typeof post==='function')post(m);else chrome.webview.postMessage(m);}catch(e){}}
+// which agent CLI (and model) answers: the installed agents the user picked in setup that can run one-shot
+function fillPick(st){
+  var rows=(st.agents&&st.agents.agents)||[],s=st.settings||{},en=s.enabledAgents,A=st.assistant||{},cur=A.agent||'',model=A.model||'';
+  var list=rows.filter(function(a){return a.installed&&a.headless&&(!en||en.indexOf(a.id)>=0||a.id===cur);});
+  var sig=JSON.stringify([list.map(function(a){return a.id;}),cur,model,rows.length]);if(sig===pickSig)return;pickSig=sig;
+  agSel.textContent='';mdSel.textContent='';
+  if(!list.length){var o=mk('option',null,rows.length?'No agent installed':'Agent\u2026');o.value='';agSel.appendChild(o);agSel.disabled=true;mdSel.style.display='none';
+    agSel.title=rows.length?'Install an agent CLI in Settings \u2192 Agents to use the assistant':'Looking for agent CLIs\u2026';return;}
+  agSel.disabled=false;agSel.title='Which agent CLI answers the assistant';
+  list.forEach(function(a){var o=mk('option',null,a.label);o.value=a.id;agSel.appendChild(o);});agSel.value=cur;
+  var a=list.filter(function(x){return x.id===cur;})[0];
+  if(a&&a.models&&a.models.length>1){mdSel.style.display='';a.models.forEach(function(m){var o=mk('option',null,m[0]?m[1]:'default model');o.value=m[0];mdSel.appendChild(o);});
+    if(model&&!a.models.some(function(m){return m[0]===model;})){var x=mk('option',null,model);x.value=model;mdSel.appendChild(x);}mdSel.value=model;}
+  else mdSel.style.display='none';
+}
 function send(text){
   text=(text||'').trim();if(!text)return;
   var msg={type:'chatSend',text:text,board:(window.AsterisBoard&&AsterisBoard())||((window.AsterisState||{}).activeBoard)};
-  try{if(typeof post==='function')post(msg);else chrome.webview.postMessage(msg);}catch(e){}
+  post_(msg);
   // optimistic echo until the host pushes the real history
   var m=mk('div','ch-msg user',text);m.dataset.opt='1';list.insertBefore(m,think);list.scrollTop=list.scrollHeight;
   input.value='';input.style.height='auto';
@@ -41,7 +57,12 @@ function build(){
     if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send(input.value);}
     else if(e.key==='Escape'&&open){setOpen(false);}};
   input.onfocus=function(){root.classList.add('focus');};input.onblur=function(){root.classList.remove('focus');};
-  row.append(input);
+  var pick=mk('div','ch-pick');agSel=mk('select','ch-ag');mdSel=mk('select','ch-md');mdSel.title='Model the assistant uses';
+  [agSel,mdSel].forEach(function(x){x.onmousedown=function(e){e.stopPropagation();};x.onkeydown=function(e){e.stopPropagation();};x.onwheel=function(e){e.stopPropagation();};});
+  agSel.onchange=function(){pickSig='';post_({type:'assistantAgent',agent:agSel.value});};
+  mdSel.onchange=function(){pickSig='';post_({type:'assistantAgent',agent:agSel.value,model:mdSel.value});};
+  pick.append(agSel,mdSel);pickSig='';
+  row.append(pick,input);
   dock.append(peek,sheet,row);root.appendChild(dock);
   // scroll up over the dock to reveal the conversation; scroll down past the end to tuck it away
   var down=0;
@@ -61,6 +82,7 @@ window.AsterisChat={visible:vis,setVisible:setVisible,toggle:function(){if(root)
     if(!built||!root||!root.isConnected)built=build();
     if(!built)return;
     var msgs=(state&&state.chat)||[],busy=!!(state&&state.chatBusy);
+    if(state)fillPick(state);
     var sig=JSON.stringify(msgs);
     if(sig!==lastSig){
       lastSig=sig;
