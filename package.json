@@ -4,6 +4,7 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
+    "postinstall": "node build/fix-pty.js",
     "dist:win": "electron-builder --win nsis --x64",
     "dist:mac": "electron-builder --mac --publish never"
   },
@@ -35,6 +36,7 @@
     "asarUnpack": [
       "**/node_modules/node-pty/**"
     ],
+    "afterPack": "build/fix-pty.js",
     "win": {
       "target": [
         {
