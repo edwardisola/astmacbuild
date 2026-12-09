@@ -72,20 +72,22 @@ class Diffs {
     return out.slice(-80);
   }
 
-  roots() { // repos covered by diff cards -> the workers in them
+  roots() { // repos of the folder nodes diff cards connect to -> the workers given those folders (they get the turn checkpoints)
     const map = {};
-    for (const el of this.core.elements) if (el.kind === 'diff') for (const w of this.hub.targets(el)) { const r = this.hub.roots.get(w.m.cwd); if (r) (map[r] = map[r] || new Set()).add(w); }
+    for (const el of this.core.elements) if (el.kind === 'diff' && !this.core.elsewhere(el.boardId)) for (const f of this.hub.folders(el)) {
+      const r = this.hub.roots.get(path.resolve(f.config.path)); if (!r) continue; const set = (map[r] = map[r] || new Set());
+      this.hub.targets(f).forEach((w) => set.add(w));
+    }
     return map;
   }
   poll() {
     const map = this.roots();
-    for (const el of this.core.elements) if (el.kind === 'diff') for (const w of this.hub.targets(el)) this.hub.rootOf(w.m.cwd).catch(() => {});
+    for (const el of this.core.elements) if (el.kind === 'diff' && !this.core.elsewhere(el.boardId)) for (const f of this.hub.folders(el)) this.hub.rootOf(path.resolve(f.config.path)).catch(() => {});
     for (const root of Object.keys(map)) { this.refreshLog(root); if (!(this.points[root] || []).length) this.checkpoint(root, 'Connected', '', 'base'); }
   }
   onTurnDone(w, summary) {
-    const root = this.hub.roots.get(w.m.cwd); if (!root) return;
-    if (!this.core.elements.some((el) => el.kind === 'diff' && this.hub.targets(el).includes(w))) return;
-    this.checkpoint(root, summary || 'Finished a turn', w.m.name, 'turn');
+    const map = this.roots(), mine = this.hub.roots.get(w.m.cwd);
+    for (const root of Object.keys(map)) if (map[root].has(w) || root === mine) this.checkpoint(root, summary || 'Finished a turn', w.m.name, 'turn');
   }
   state() {
     const map = this.roots(), out = {};

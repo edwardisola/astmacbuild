@@ -24,19 +24,18 @@ Reply with ONLY a JSON object, no prose around it, no code fences:
 {"reply":"<one or two short sentences for the user>","actions":[ ... ]}
 
 Actions (refer to workers by their exact name, and to cards by their title or id):
-{"do":"newWorker","name":"Orchestrator","cwd":"C:\\\\path\\\\optional","agent":"<agent id, optional>"}   create a worker (cwd optional; defaults to the user's default folder; agent defaults to the user's default agent)
+{"do":"newWorker","name":"Orchestrator","cwd":"C:\\\\path\\\\optional","agent":"<agent id, optional>"}   create a worker (cwd optional: only if the user named a folder; it becomes a folder node giving the worker access to it. Without cwd the worker gets its own empty private workspace. agent defaults to the user's default agent)
 {"do":"setAgent","worker":"Worker 3","agent":"<agent id>"}                    switch a worker to another agent CLI (starts a new conversation there)
 {"do":"renameWorker","worker":"Worker 3","name":"Orchestrator"}
 {"do":"closeWorker","worker":"Worker 2"}
 {"do":"restartWorker","worker":"Worker 2"}
 {"do":"sendToWorker","worker":"Worker 1","text":"the task or message"}        types a prompt into that worker
 {"do":"setModel","worker":"Worker 1","model":"<one of that worker's agent models, or \"\" for its default>","effort":"low|medium|high|xhigh|max| (Claude Code workers only)"}
-{"do":"setView","worker":"Worker 1","view":"light|medium|full"}                how much of its replies the window shows
-{"do":"link","from":"Worker 1","to":"Worker 2","kind":"slave|colleague"}     slave = from is the master of to
+{"do":"link","from":"Worker 1","to":"Worker 2"}     linked workers are colleagues and can message each other
 {"do":"unlink","from":"Worker 1","to":"Worker 2"}
 {"do":"addCard","kind":"note|figure|browser|data|group|activity|github","title":"...","data":{...},"url":"https://...","near":"Worker 1","targets":["Group or worker name"]}
      note data: {"text":"..."}; figure data: {"chartType":"bar|line|pie|scatter","labels":[..],"series":[{"name":"n","values":[..]}]} or {"text":"..."};
-     data (table) data: {"headers":[..],"rows":[[..],..]}; browser uses "url"; activity/github use "targets" (groups or workers to watch);
+     data (table) data: {"headers":[..],"rows":[[..],..]}; browser uses "url"; activity uses "targets" (groups or workers to watch); github uses "targets" = folder node titles only;
      group: also give "members":["Worker 1","Worker 2"] to draw the frame around those workers.
 {"do":"updateCard","card":"title or id","title":"new title","data":{...}}
 {"do":"deleteCard","card":"title or id"}
@@ -103,7 +102,9 @@ class Assistant {
 
   // One non-interactive call to the chosen agent CLI. It runs in an empty temp folder with tools off / read-only where the CLI allows,
   // so it can only answer. Resolves with the agent's final text.
-  async run(prompt) {
+  // opts.system / opts.text: a different system prompt and a plain-text answer (handoff summaries) instead of the canvas JSON
+  async run(prompt, opts) {
+    opts = opts || {};
     const id = this.pick(), A = id && AGENTS[id];
     if (!A) { const e = new Error('no agent CLI is installed for it to use.'); e.hint = 'Install one in Settings \u2192 Agents (Claude Code, Codex, Gemini CLI, \u2026).'; throw e; }
     const s = this.core.settings, h = A.headless, full = D.resolve(commandFor(id, s));
@@ -111,16 +112,16 @@ class Assistant {
     // long path: Windows temp folders can be 8.3 short names (C:\Users\NAME~1\...), which agents' file-safety checks reject
     let tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asterris-asst-')); try { tmp = fs.realpathSync.native(tmp); } catch {}
     const o = { model: this.model(id) || h.defaultModel || '' };
-    const sys = SYSTEM.replace(/^/, `You are running inside ${A.label}, used only as a text model: do not use tools, read files or run commands.\n`);
+    const sys = (opts.system || SYSTEM).replace(/^/, `You are running inside ${A.label}, used only as a text model: do not use tools, read files or run commands.\n`);
     if (h.systemFile) { o.systemFile = path.join(tmp, 'system.md'); fs.writeFileSync(o.systemFile, sys); }
-    else prompt = `<instructions>\n${sys}\n</instructions>\n\n${prompt}\n\nReply now with ONLY the JSON object described in the instructions.`;
+    else prompt = `<instructions>\n${sys}\n</instructions>\n\n${prompt}\n\n` + (opts.text ? 'Reply now with only the text asked for.' : 'Reply now with ONLY the JSON object described in the instructions.');
     if (h.outFile) o.outFile = path.join(tmp, 'answer.txt');
     // How the request reaches the CLI: on stdin (default), as a file (--prompt-file), or as an argument (-p "<prompt>").
     // An argument can't carry a long multi-line text through a Windows .cmd shim, so then the request goes in a file
     // in the (otherwise empty) working folder and the agent is told to read it.
     if (h.promptFile) { o.promptFile = path.join(tmp, 'request.md'); fs.writeFileSync(o.promptFile, prompt); prompt = ''; }
     else if (h.promptArg) {
-      if (D.simpleArgsOnly(full) || prompt.length > 24000) { fs.writeFileSync(path.join(tmp, 'request.md'), prompt); o.prompt = 'Read the file request.md in the current folder and do exactly what it says. Reply with only the JSON object it asks for.'; }
+      if (D.simpleArgsOnly(full) || prompt.length > 24000) { fs.writeFileSync(path.join(tmp, 'request.md'), prompt); o.prompt = 'Read the file request.md in the current folder and do exactly what it says. ' + (opts.text ? 'Reply with only the text it asks for.' : 'Reply with only the JSON object it asks for.'); }
       else o.prompt = prompt;
       prompt = '';
     }
@@ -135,7 +136,7 @@ class Assistant {
       let text = '';
       try { text = h.parse(r.out, o.outFile); } catch (e) { throw new Error(A.label + ': ' + e.message); }
       text = String(text || '').trim();
-      if (!r.ok && !/\{[\s\S]*\}/.test(text)) throw new Error(A.label + ': ' + failText(r));
+      if (!r.ok && (opts.text ? !text : !/\{[\s\S]*\}/.test(text))) throw new Error(A.label + ': ' + failText(r));
       return text;
     } finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }
   }
@@ -175,7 +176,7 @@ class Assistant {
           case 'setModel': { const w = need(this.worker(a.worker), a.worker); H({ type: 'setAgent', id: w.m.id, model: a.model != null ? a.model : w.m.model, effort: a.effort != null ? a.effort : w.m.effort, ultracode: w.m.ultracode }); break; }
           case 'setAgent': { const w = need(this.worker(a.worker), a.worker); if (!AGENTS[a.agent]) throw new Error('unknown agent ' + a.agent); H({ type: 'setAgent', id: w.m.id, agent: a.agent }); break; }
           case 'setView': H({ type: 'setView', id: need(this.worker(a.worker), a.worker).m.id, view: a.view }); break;
-          case 'link': H({ type: 'link', from: need(this.worker(a.from), a.from).m.id, to: need(this.worker(a.to), a.to).m.id, kind: a.kind === 'colleague' ? 'colleague' : 'slave' }); break;
+          case 'link': H({ type: 'link', from: need(this.worker(a.from), a.from).m.id, to: need(this.worker(a.to), a.to).m.id, kind: 'colleague' }); break;
           case 'unlink': { const f = need(this.worker(a.from), a.from).m.id, t = need(this.worker(a.to), a.to).m.id; c.links = c.links.filter((l) => !((l.from === f && l.to === t) || (l.from === t && l.to === f))); break; }
           case 'addCard': {
             const kind = ['note', 'figure', 'browser', 'data', 'group', 'activity', 'github'].includes(a.kind) ? a.kind : 'note';
@@ -188,7 +189,8 @@ class Assistant {
             const el = { id: uid(), kind, boardId: this.board, title: a.title || kind[0].toUpperCase() + kind.slice(1), x, y, w, h, workerId: near && !['group', 'activity', 'github'].includes(kind) ? near.m.id : null, config: {}, data: a.data || null };
             if (kind === 'browser') el.config.url = a.url || 'https://www.bing.com';
             if (kind === 'note' && !el.data) el.data = { text: a.text || '' };
-            if (kind === 'activity' || kind === 'github') el.config.targets = [].concat(a.targets || []).map((t) => this.target(t)).filter(Boolean);
+            if (kind === 'activity') el.config.targets = [].concat(a.targets || []).map((t) => this.target(t)).filter(Boolean);
+            if (kind === 'github') el.config.targets = [].concat(a.targets || []).map((t) => { const e = this.card(t); return e && e.kind === 'folder' ? e.id : null; }).filter(Boolean); // folder nodes only
             H({ type: 'elementUpsert', element: el }); break;
           }
           case 'updateCard': { const e = need(this.card(a.card), a.card); if (a.title) e.title = a.title; if (a.data !== undefined) e.data = a.data; if (a.url) e.config = { ...(e.config || {}), url: a.url }; H({ type: 'elementUpsert', element: e }); break; }

@@ -3,21 +3,60 @@
 const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
 const pty = require('node-pty');
 const { Terminal } = require('@xterm/headless');
+const { SerializeAddon } = require('@xterm/addon-serialize');
 const { Hub } = require('./hub');
 const { Assistant } = require('./assistant');
 const { History } = require('./history');
+const { Shells } = require('./shells');
+const { Explorer } = require('./explorer');
+const { RenderWatch } = require('./renderwatch');
+const { Code } = require('./code');
 const { AGENTS, scan: scanAgents, authEnv, install: installAgent, commandFor, q } = require('./agents');
 const D = require('./detect');
 const { Keys } = require('./keys');
+const { Cards } = require('./cards'); // dropped / pasted files, frozen figures
+const { Telemetry } = require('./telemetry'); // folder access stats (display only)
+const { Instruct } = require('./instruct'); // user instruct cards: context + model/effort for connected workers
+const { Handoff } = require('./handoff'); // which computer runs each canvas; handoff notes, transcripts and takeover
+const { Remote } = require('./remote'); // watching and steering workers that run on another computer
+const { CanvasSync } = require('./canvassync'); // canvases saved to the account, one by one
 
 const ROOT = process.env.ASTERRIS_HOME || path.join(os.homedir(), '.asterris-main');
 const BUS = path.join(ROOT, 'bus'), STATE = path.join(ROOT, 'state.json');
+// Text pasted from web pages, Word/Docs, PDFs or terminals carries characters a terminal reads as keystrokes or odd line breaks:
+// ANSI escapes (a stray ESC[201~ ends the bracketed paste early and the rest is typed as keys), lone CRs, Unicode line
+// separators, non-breaking / zero-width spaces and control characters. Normalise to plain text before it reaches the agent.
+function cleanPaste(t) {
+  return String(t || '')
+    .replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)?/g, '') // CSI / OSC sequences
+    .replace(/\r\n?|[\u2028\u2029\u0085\v\f]/g, '\n')
+    .replace(/[\u00a0\u2007\u202f]/g, ' ').replace(/[\u200b\u2060\ufeff]/g, '')
+    .replace(/[\x00-\x08\x0e-\x1f\x7f]/g, '') // keeps \t and \n
+    .replace(/[ \t]+$/gm, '').trim();
+}
+const ATTACH_MAX = 30 << 20; // pasted images / documents, per file
+const WS = path.join(ROOT, 'workspaces'), POLICY = path.join(ROOT, 'policy'); // each worker's private workspace / its agent permission file
 fs.mkdirSync(BUS, { recursive: true });
 const uid = () => crypto.randomUUID();
+// ---- folder access: a worker only gets the folders connected to it on the canvas (folder nodes) ----
+const isWin = process.platform === 'win32';
+const normP = (p) => { const r = path.resolve(String(p || '')); return isWin ? r.toLowerCase() : r; };
+const inside = (child, parent) => { const c = normP(child), p = normP(parent).replace(/[\\/]+$/, ''); return c === p || c.startsWith(p + path.sep); };
+// folders that may never be granted: ones that contain Asterris' own data (home folder, drive roots...), so a worker can't reach other workers' mailboxes
+const unsafeFolder = (p) => inside(ROOT, p);
+// a path as Claude Code permission rules want it: //c/Users/x on Windows, //Users/x on macOS
+const rulePath = (p) => '/' + path.resolve(p).replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
 const DEF_SETTINGS = { claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : D.userShell(),
-  defaultFolder: os.homedir(), defaultCols: 110, defaultRows: 34, sendIntroPrompt: true, autoTrustFolders: true, restoreLastCanvas: true, autoStartWorker: true, theme: 'dark',
-  autoSelfReview: false, selfReviewEveryTurns: 6, autoReportIdleSlaves: true, maxAutoPromptsPerHour: 30,
-  enabledAgents: null, agentsSetupDone: false }; // enabledAgents: ids picked in the setup wizard (null = every installed agent)
+  defaultFolder: os.homedir(), defaultCols: 110, defaultRows: 34, sendIntroPrompt: true, autoReprompt: true, autoTrustFolders: true, restoreLastCanvas: true, autoStartWorker: true, theme: 'dark',
+  autoSelfReview: false, selfReviewEveryTurns: 6, maxAutoPromptsPerHour: 30,
+  enabledAgents: null, agentsSetupDone: false,
+  // canvas view (read by the UI) and worker behaviour; all editable in Settings
+  
+  colourBlocks: true, colourBlockZoomPct: 42, pucks: true, puckZoomPct: 20, autoIntro: true, connectedOnlyMessages: true, // enabledAgents: ids picked in the setup wizard (null = every installed agent)
+  // handoff between computers (signed-in accounts with canvas sync): see handoff.js
+  handoffTranscripts: true, handoffAiSummary: true, handoffSummaryEveryTurns: 10, handoffAutoRelease: true, projectsFolder: '', remoteControl: false };
+const CHAT_LIVE = 120, CHAT_KEEP = 6000, CHAT_READ_MAX = 48 << 20, CHAT_TEXT_MAX = 12000; // conversation history: turns in the state / kept in memory / bytes read / chars per turn
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const SHELL = /^PS [^\r\n>]*>/;
 // folder-trust prompts across agent CLIs, and the option that trusts this folder
@@ -40,29 +79,47 @@ function trustPrompt(t) {
 class Worker {
   constructor(m, core) {
     this.m = m; this.core = core; this.state = 'Queued'; this.queue = []; this.pty = null; this.lastOutput = 0; this.startedAt = 0; this.introSent = false; this.lastTrust = 0;
-    this.term = new Terminal({ cols: m.cols, rows: m.rows, scrollback: 400, allowProposedApi: true });
+    this.term = new Terminal({ cols: m.cols, rows: m.rows, scrollback: 5000, allowProposedApi: true }); // deep scrollback: the raw / terminal views can scroll back a long way
+    this.ser = new SerializeAddon(); this.term.loadAddon(this.ser); this.tap = ''; this.tapTimer = 0; this.snapping = 0;
     // OSC 7501 program status (ESC ] 7501 ; state=working|blocked|idle|done|error|clear [:kind=...] :app=... BEL)
     try { this.term.parser.registerOscHandler(7501, (d) => { const o = {}; String(d).split(':').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i)] = kv.slice(i + 1); }); this.prog = o.state && o.state !== 'clear' ? { ...o, at: Date.now() } : null; return true; }); } catch {}
   }
   get busDir() { return path.join(BUS, this.m.id); }
-  screenText() {
-    const b = this.term.buffer.active, out = [];
-    for (let i = 0; i < b.length; i++) { const l = b.getLine(i); if (l) out.push(l.translateToString(true)); }
+  get workspace() { return path.join(WS, this.m.id); }
+  // the bottom of the screen (state detection, dialogs) by default; n lines of history for the raw text view
+  screenText(n) {
+    const b = this.term.buffer.active, want = n || this.m.rows * 2, out = [];
+    for (let i = Math.max(0, b.length - want - this.m.rows); i < b.length; i++) { const l = b.getLine(i); if (l) out.push(l.translateToString(true)); }
     while (out.length && !out[out.length - 1].trim()) out.pop();
-    return out.slice(-this.m.rows * 2).join('\n');
+    return out.slice(-want).join('\n');
+  }
+  lastLine() { // the bottom non-empty line of the screen with its wrapped parts joined back together
+    const b = this.term.buffer.active; let i = b.length - 1, s = '';
+    for (; i >= 0; i--) { const l = b.getLine(i); if (l && l.translateToString(true).trim()) break; }
+    for (; i >= 0; i--) { const l = b.getLine(i); if (!l) break; s = l.translateToString(true) + s; if (!l.isWrapped) break; }
+    return s.trim();
   }
   // opts.safe: plain arguments (the CLI rejected newer flags); opts.fresh: new conversation (nothing to resume); opts.retry: automatic retry
   start(opts) {
     opts = opts || {}; this.stop(); if (!opts.retry) this.retried = false;
+    // another computer runs this canvas (or it's still being checked): never start its agent here too
+    if (this.core.handoff && !this.core.handoff.mayRun(this.m.boardId)) { this.park(this.core.handoff.remoteText(this.m.boardId)); return; }
     const s = this.core.settings; fs.mkdirSync(path.join(this.busDir, 'figures'), { recursive: true });
-    // Project folder missing on this computer (e.g. a canvas opened from the cloud): try to fetch it from its git remote first.
-    if (!fs.existsSync(this.m.cwd || '') && this.m.repo && this.m.repo.remote) {
-      if (this.cloning) return; this.cloning = true; this.state = 'Cloning'; this.m.noSource = false; this.term.reset();
-      this.term.write(`\x1b[36mProject folder not found on this computer. Getting ${this.m.repo.remote} …\x1b[0m\r\n`);
-      this.core.ensureSource(this).then((dir) => { this.cloning = false; if (dir) { this.m.cwd = dir; this.core.save(); this.start(); } else this.noSource(); });
+    // What this worker may use comes only from the folder nodes connected to it on the canvas. Without any it works in
+    // its own private workspace. It starts in its first read & write folder, else in that workspace.
+    let acc = this.core.access(this);
+    // Its project folder is missing on this computer (e.g. a canvas opened from the cloud): try to fetch it from its git remote first.
+    const srcRepo = acc.missing.length ? ((acc.missing[0].config && acc.missing[0].config.repo && acc.missing[0].config.repo.remote) ? acc.missing[0].config.repo : this.m.repo) : null;
+    if (srcRepo && srcRepo.remote) {
+      if (this.cloning) return; this.cloning = true; this.state = 'Cloning'; this.m.noSource = false; this.term.reset(); this.snap();
+      this.out(`\x1b[36mProject folder not found on this computer. Getting ${srcRepo.remote} …\x1b[0m\r\n`);
+      const el = acc.missing[0];
+      this.core.ensureSource(this, srcRepo).then((dir) => { this.cloning = false; if (dir) { const dev = this.core.handoff.device.id; el.config = { ...(el.config || {}), path: dir, paths: { ...((el.config && el.config.paths) || {}), [dev]: dir } }; this.core.save(); this.start(); } else this.noSource(srcRepo); });
       return;
     }
-    const cwd = fs.existsSync(this.m.cwd) ? this.m.cwd : os.homedir(); this.m.cwd = cwd;
+    fs.mkdirSync(this.workspace, { recursive: true });
+    const cwd = acc.cwd; this.m.cwd = cwd; this.accessSig = acc.sig; this.accessWait = false;
+    const policy = this.core.policyFile(this, acc);
     // which agent CLI this worker runs (Claude Code, Codex, Gemini CLI...); see agents.js
     const agentId = AGENTS[this.m.agent] ? this.m.agent : 'claude', A = AGENTS[agentId]; this.m.agent = agentId;
     const resumed = !opts.fresh && (A.hasSession ? !!A.hasSession(this.m, this.core) : !!this.m.agentStarted); this.resumed = resumed;
@@ -70,23 +127,24 @@ class Worker {
     else if (A.findSession && !this.m.agentSessionId) { // agents without a session id up front: find the conversation this worker started
       try { const claimed = new Set(this.core.workers.filter((w) => w !== this).map((w) => w.m.agentSessionId).filter(Boolean)); this.m.agentSessionId = A.findSession(this.m, claimed, { home: ROOT }) || ''; } catch {}
     }
-    let args = A.args(this.m, { resumed, busDir: this.busDir, cwd, safe: !!(opts.safe || this.m.safeArgs), autoTrust: !!s.autoTrustFolders, home: ROOT });
+    let args = A.args(this.m, { resumed, busDir: this.busDir, cwd, safe: !!(opts.safe || this.m.safeArgs), auto: !!this.m.autoMode && !!A.autoMode, autoTrust: !!s.autoTrustFolders, home: ROOT,
+      rw: acc.rw.filter((p) => normP(p) !== normP(cwd)), ro: acc.ro, policy });
     const extra = agentId === 'claude' ? s.extraClaudeArgs : s[agentId + 'ExtraArgs']; if (extra && extra.trim()) args += ' ' + extra.trim();
     const command = this.core.commandPath(agentId);
     const env = { ...process.env }; for (const k of Object.keys(env)) if (/^CLAUDECODE|^CLAUDE_CODE_/.test(k)) delete env[k];
     if (A.launchEnv) Object.assign(env, A.launchEnv);
     const au = authEnv(agentId, this.m, this.core.keys, ROOT, command); au.unset.forEach((k) => delete env[k]); Object.assign(env, au.env); // subscription vs API key
     const win = process.platform === 'win32', cmd = au.pre + (win ? '& ' : '') + q(command) + ' ' + args;
-    this.term.reset(); this.term.resize(this.m.cols, this.m.rows); this.prog = null;
+    this.term.reset(); this.term.resize(this.m.cols, this.m.rows); this.prog = null; this.snap(); // fresh screen: an open terminal view starts over too
     try {
       this.pty = pty.spawn(s.shell, win ? ['-NoLogo', '-NoExit', '-ExecutionPolicy', 'Bypass', '-Command', cmd] : ['-lc', cmd],
         { name: 'xterm-256color', cols: this.m.cols, rows: this.m.rows, cwd, env });
       const me = this.pty;
-      me.onData((d) => { this.term.write(d); this.lastOutput = Date.now(); });
+      me.onData((d) => { this.term.write(d); this.lastOutput = Date.now(); this.feed(d); });
       me.onExit(() => { if (this.pty === me) { this.pty = null; this.state = 'Exited'; this.maybeRetry(); } });
       this.state = 'Starting'; this.startedAt = Date.now(); this.introSent = false; this.m.agentStarted = true;
       if (this.m.ultracode && agentId === 'claude') this.queue.unshift({ kind: 'ultracode', text: '/ultracode on' });
-    } catch (e) { this.state = 'Exited'; this.term.write(`\x1b[31mFailed to start: ${e.message}\x1b[0m\r\n`); }
+    } catch (e) { this.state = 'Exited'; this.out(`\x1b[31mFailed to start: ${e.message}\x1b[0m\r\n`); }
   }
   // A CLI that refuses its arguments (an older version) or can't find the conversation to resume quits right away:
   // start it once more with plain arguments / a new conversation instead of leaving a dead worker.
@@ -97,19 +155,56 @@ class Worker {
     this.core.addLog(`${this.m.name}: ${A.label} ${session ? 'had no conversation to resume, starting a new one' : 'rejected an option, retrying with basic options'}`);
     setTimeout(() => this.start({ safe: !session, fresh: session, retry: true }), 500); return true;
   }
-  noSource() {
-    this.m.noSource = true; this.state = 'NoSource';
-    this.term.write(`\r\n\x1b[33m⚠ No source code available right now.\x1b[0m\r\nThis worker's project (${this.m.repo.remote}${this.m.repo.branch ? ', branch ' + this.m.repo.branch : ''}) isn't on this computer and couldn't be downloaded.\r\n` +
+  // shown instead of the agent while another computer runs this worker's canvas
+  park(text) {
+    // a message still waiting here would be typed in much later, if this computer took the canvas over: drop it and say so
+    const unsent = this.queue.filter((q) => q.kind === 'user').length;
+    if (unsent) { this.queue = this.queue.filter((q) => q.kind !== 'user'); this.core.toast(`${this.m.name}: ${unsent} message${unsent === 1 ? ' was' : 's were'} not sent, because it no longer runs on this computer.`); }
+    this.stop(); this.cloning = false; const was = this.state; this.state = 'Remote';
+    if (was !== 'Remote' || this.parkText !== text) { this.parkText = text; this.term.reset(); this.out(String(text).split('\n').map((l) => `\x1b[36m${l}\x1b[0m\r\n`).join('')); this.snap(); }
+    this.core.lastJson = '';
+  }
+  noSource(repo) {
+    repo = repo || this.m.repo || {}; this.m.noSource = true; this.state = 'NoSource';
+    this.out(`\r\n\x1b[33m⚠ No source code available right now.\x1b[0m\r\nThis worker's project (${repo.remote}${repo.branch ? ', branch ' + repo.branch : ''}) isn't on this computer and couldn't be downloaded.\r\n` +
       `Sign in to GitHub on this computer (or clone the repo yourself), then press Restart on this worker.\r\n`);
     this.core.hub.ev(this, 'needs', 'No source code available on this computer'); this.core.lastJson = '';
   }
   stop() { const p = this.pty; this.pty = null; try { p?.kill(); } catch {} }
   input(d) { this.lastUser = Date.now(); this.pty?.write(d); }
-  sendPrompt(text) { const p = this.pty; if (!p) return; text = text.replace(/\r\n/g, '\n').trim(); p.write('\x1b[200~' + text.replace(/\n/g, '\r') + '\x1b[201~'); setTimeout(() => p.write('\r'), Math.min(900, 150 + text.length / 8)); }
+  sendPrompt(text) {
+    const p = this.pty; if (!p) return; text = cleanPaste(text); if (!text) return;
+    // big pastes go in pieces (one huge write to ConPTY can drop input), never splitting a surrogate pair; Enter only after the last piece
+    const body = '\x1b[200~' + text.replace(/\n/g, '\r') + '\x1b[201~', parts = [];
+    for (let i = 0; i < body.length;) { let j = Math.min(body.length, i + 2048); if (j < body.length && /[\ud800-\udbff]/.test(body[j - 1])) j--; parts.push(body.slice(i, j)); i = j; }
+    let k = 0; const next = () => {
+      if (this.pty !== p) return;
+      if (k < parts.length) { p.write(parts[k++]); if (k < parts.length) return void setTimeout(next, 10); }
+      setTimeout(() => { if (this.pty === p) p.write('\r'); }, Math.min(2500, 150 + text.length / 8));
+    };
+    next();
+  }
+  // a pasted image / document: saved in this worker's bus folder (every agent is given access to it), referenced in the next message
+  attach(name, b64) {
+    const buf = Buffer.from(String(b64 || ''), 'base64'); if (!buf.length) throw new Error('empty file'); if (buf.length > ATTACH_MAX) throw new Error('file is over 30 MB');
+    const dir = path.join(this.busDir, 'attachments'); fs.mkdirSync(dir, { recursive: true });
+    const safe = path.basename(String(name || 'file')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(-80) || 'file';
+    const f = path.join(dir, new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '-' + safe); fs.writeFileSync(f, buf); return f;
+  }
   updateState() {
     if (!this.pty) return; const now = Date.now(), t = this.screenText(), last = (t.trimEnd().split('\n').pop() || '').trim(), quiet = now - this.lastOutput > 700;
-    const A = AGENTS[this.m.agent] || AGENTS.claude, tail = t.split('\n').slice(-14).join('\n'); // prompts/footers live at the bottom of the screen
-    if (SHELL.test(last)) { this.state = 'Shell'; if (this.maybeRetry()) return; }
+    const A = AGENTS[this.m.agent] || AGENTS.claude, lines = t.split('\n'), tail = lines.slice(-14).join('\n'); // prompts/footers live at the bottom of the screen
+    // Where things are matters, not just whether they're on screen: menu / question text ABOVE the agent's ready prompt is
+    // history (an answered menu, or a reply that says "Do you want to proceed?"), not an open question. Treating it as one
+    // kept workers in "needs you" forever, so queued messages were never sent.
+    const lastAt = (re, from) => { for (let i = lines.length - 1; i >= from; i--) if (re.test(lines[i])) return i; return -1; };
+    const idleAt = lastAt(A.idle, Math.max(0, lines.length - 14)), needsAt = lastAt(A.needs, (this.m.agent || 'claude') === 'claude' ? 0 : Math.max(0, lines.length - 14));
+    const needsOpen = needsAt >= 0 && !(idleAt > needsAt);
+    // A "busy" hint only counts while the screen keeps changing (agents tick a timer / spinner while they work); one left
+    // behind on a quiet screen is stale.
+    const busyLive = A.busy.test(tail) && now - this.lastOutput < 6000;
+    // the agent quit and its shell prompt shows; a long folder path (or a narrow terminal view) wraps the prompt over lines
+    if (SHELL.test(last) || SHELL.test(this.lastLine())) { this.state = 'Shell'; if (this.maybeRetry()) return; }
     else if (quiet && trustPrompt(t)) { this.state = 'NeedsInput'; this.autoTrust(t, now); }
     else if (this.prog && this.prog.at >= this.startedAt) { // the agent reports its own state: trust it over screen text
       const ps = this.prog.state;
@@ -117,19 +212,44 @@ class Worker {
       else if (ps === 'blocked') this.state = 'NeedsInput';
       else if (quiet && now - this.startedAt > 2000) this.state = 'Idle'; // idle / done / error
     }
-    else if (A.needsFirst && A.needs.test(tail)) { this.state = 'NeedsInput'; } // e.g. Copilot shows "Esc to cancel" in both
-    else if (A.busy.test(tail)) this.state = 'Busy';
-    else if (A.needs.test(this.m.agent === 'claude' || !this.m.agent ? t : tail)) { this.state = 'NeedsInput'; if (quiet) this.autoTrust(t, now); }
+    else if (A.needsFirst && needsOpen && A.needs.test(tail)) { this.state = 'NeedsInput'; } // e.g. Copilot shows "Esc to cancel" in both
+    else if (busyLive) this.state = 'Busy';
+    else if (needsOpen) { this.state = 'NeedsInput'; if (quiet) this.autoTrust(t, now); }
     else if (A.idle.test(tail)) { if (quiet && now - this.startedAt > 2000) this.state = 'Idle'; }
     else if (this.m.agent && this.m.agent !== 'claude' && now - this.startedAt > 4000) { this.state = quiet && now - this.lastOutput > 2500 ? 'Idle' : 'Busy'; } // unknown screen: go by activity
     else if (this.state === 'Idle' && !quiet) this.state = 'Busy';
-    if (this.state === 'Idle' && !this.introSent && this.core.settings.sendIntroPrompt) {
-      // only (re)send the setup message when this conversation hasn't seen this exact version (not on every restart/resume)
-      this.introSent = true; const text = this.core.intro(this), sig = crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
-      if (this.resumed && !this.m.introSig) { this.m.introSig = sig; this.m.introEver = true; this.core.save(); } // existing conversation: already introduced
-      else if (this.m.introSig !== sig) { this.m.introSig = sig; this.queue.unshift({ kind: 'intro', text: (this.m.introEver ? '[Asterris] Your canvas setup changed. Updated instructions:\n' : '') + text }); this.m.introEver = true; this.core.save(); }
+    // (Re)send the setup message whenever this conversation hasn't seen its current version: at start, and as soon as the
+    // user connects/disconnects workers or folders while it is idle (so connecting a node introduces the workers right then).
+    if (this.state === 'Idle' && this.core.settings.sendIntroPrompt && (!this.introSent || now - (this.introCheck || 0) > 1000)) {
+      const first = !this.introSent; this.introSent = true; this.introCheck = now;
+      const text = this.core.intro(this), sig = crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
+      const peers = this.core.hub.peersOf(this).map((p) => p.m.name), was = this.m.introPeers || [];
+      if (first && this.resumed && !this.m.introSig) { this.m.introSig = sig; this.m.introPeers = peers; this.m.introEver = true; this.core.save(); } // existing conversation: already introduced
+      else if (this.m.introSig !== sig) {
+        // what the little task line in its chat says: new connections are introductions, removed ones a goodbye
+        const added = peers.filter((p) => !was.includes(p)), gone = was.filter((p) => !peers.includes(p));
+        const label = !this.m.introEver || added.length ? 'Introducing workers…' : gone.length ? 'Bye bye, ' + gone.join(', ') : 'Updating its setup…';
+        // the tag stays in the chat history as a record of the moment: "Introduced workers: Worker 2", "Bye bye, Worker 3"...
+        const done = !this.m.introEver ? (added.length ? 'Introduced to ' + added.join(', ') : 'Joined the canvas') : added.length ? 'Introduced workers: ' + added.join(', ') : gone.length ? 'Bye bye, ' + gone.join(', ') : 'Updated its setup';
+        this.m.introSig = sig; this.m.introPeers = peers; this.introLabel = label;
+        this.queue.unshift({ kind: 'intro', text: '[Asterris \u00b7 ' + done + '] ' + (this.m.introEver ? 'Your canvas setup changed. Updated instructions:\n' : '') + text }); this.m.introEver = true; this.core.save();
+      }
     }
-    if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500) { const q = this.queue.shift(); this.sendPrompt(q.text); this.core.hub.onSent(this, q); this.state = 'Busy'; }
+    if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500) {
+      const q = this.queue.shift(); this.sendPrompt(q.text); this.core.hub.onSent(this, q); this.state = 'Busy';
+      if ((q.kind === 'intro' || q.intro) && this.core.settings.autoIntro !== false) { this.introducing = now; if (q.kind === 'intro') this.introUntil = now + 120000; } // introductions run by themselves (UI shows an overlay)
+    }
+    this.introTick(now, t);
+  }
+  // While a worker handles its setup message (or a hello from a worker introduced at the same time) it runs on its own:
+  // the UI hides the choice menu, and any permission request in that turn is declined (Esc), never approved.
+  introTick(now, t) {
+    if (!this.introducing) return;
+    const pending = this.queue.some((x) => x.kind === 'intro' || x.intro);
+    if ((this.state === 'Idle' && !pending && now - this.introducing > 3000) || now - this.introducing > 180000 || !this.pty) { this.introducing = 0; this.core.lastJson = ''; return; }
+    if (this.state === 'NeedsInput' && now - this.lastOutput > 700 && !trustPrompt(t) && now - (this.introEsc || 0) > 3000) {
+      this.introEsc = now; this.pty.write('\x1b'); this.core.hub.ev(this, 'task', 'Declined a permission request during introductions');
+    }
   }
   // Answer "do you trust this folder?" prompts (Claude Code, Codex, Gemini CLI, Qwen Code, Cursor, Copilot... ask on first run in a folder).
   // Only picks an option that trusts exactly this folder: never parent folders, sandbox/admin setup or anything else.
@@ -139,52 +259,134 @@ class Worker {
     this.lastTrust = now; const downs = tp.cur < tp.yes ? tp.yes - tp.cur : 0, p = this.pty;
     (async () => { for (let i = 0; i < downs; i++) { p.write('\x1b[B'); await new Promise((r) => setTimeout(r, 200)); } setTimeout(() => p.write('\r'), 200); })();
   }
+  // Classic terminal view: the raw pty stream goes to the window (batched), after a snapshot of the current screen + scrollback.
+  out(d) { this.term.write(d); this.feed(d); }
+  feed(d) { if (!this.m.termView) return; this.tap += d; if (!this.tapTimer && !this.snapping) this.tapTimer = setTimeout(() => this.flush(), 16); }
+  flush() { this.tapTimer = 0; if (this.snapping || !this.tap) return; const d = this.tap; this.tap = ''; this.core.emit({ type: 'term', id: this.m.id, d }); }
+  snap() { // everything already fed is in the snapshot; output arriving meanwhile is held and sent right after it
+    if (!this.m.termView) return; this.snapping++; this.tap = ''; clearTimeout(this.tapTimer); this.tapTimer = 0;
+    this.term.write('', () => { if (--this.snapping) return; let d = ''; try { d = this.ser.serialize({ scrollback: 5000 }); } catch {}
+      this.core.emit({ type: 'termSnap', id: this.m.id, d, cols: this.m.cols, rows: this.m.rows }); this.flush(); });
+  }
   resize(c, r) { c = Math.min(400, Math.max(40, c)); r = Math.min(200, Math.max(10, r)); if (c === this.m.cols && r === this.m.rows) return; this.m.cols = c; this.m.rows = r; this.term.resize(c, r); try { this.pty?.resize(c, r); } catch {} }
 }
 
 class Core {
   constructor() {
-    this.settings = { ...DEF_SETTINGS }; this.workers = []; this.links = []; this.elements = []; this.boards = [{ id: 'main', name: 'Canvas 1', x: 0, y: 0, z: 1 }];
-    this.keys = new Keys(ROOT); this.hub = new Hub(this); this.history = new History(this); this.assistant = new Assistant(this, ROOT); this.activeBoard = 'main'; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
-    this.load(); this.rescanAgents();
+    this.settings = { ...DEF_SETTINGS }; this.workers = []; this.links = []; this.elements = []; const first = uid().slice(0, 8); this.boards = [{ id: first, name: 'Canvas 1', x: 0, y: 0, z: 1 }];
+    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
+    this.load(); this.handoff = new Handoff(this, ROOT); this.remote = new Remote(this, ROOT); this.canvasSync = new CanvasSync(this, ROOT); this.rescanAgents();
     // Start workers once PATH matches the user's terminal (apps opened from the macOS Dock don't get it); never wait more than a few seconds.
     const go = () => {
       if (this.booted) return; this.booted = true;
       if (!this.workers.length && this.settings.autoStartWorker && this.settings.agentsSetupDone) this.addWorker(60, 60); // first run: the setup wizard starts it
       this.workers.forEach((w) => { if (!w.pty && w.state === 'Queued') w.start(); });
     };
-    Promise.race([D.refreshPath(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {}).then(go);
+    // ...and, when the last session had a signed-in account, once it is known which canvases this computer runs (see handoff.js)
+    Promise.race([D.refreshPath(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {}).then(() => this.handoff.ready()).then(go);
     this.timer = setInterval(() => this.tick(), 400);
   }
-  onState(cb) { this.listeners.add(cb); this.lastJson = ''; }
-  offState(cb) { this.listeners.delete(cb); }
+  emit(m) { this.listeners.forEach((cb) => cb(m)); }
+  onState(cb) {
+    this.offState(cb); const wrapped = (m) => { if (m.type !== undefined && this.remote.intercept(m)) return; cb(m); }; // some answers belong to another computer
+    (this.wrapped = this.wrapped || new Map()).set(cb, wrapped); this.listeners.add(wrapped); this.lastJson = '';
+  }
+  offState(cb) { const w = this.wrapped && this.wrapped.get(cb); if (w) { this.listeners.delete(w); this.wrapped.delete(cb); } }
   addLog(s) { this.log.push(new Date().toLocaleTimeString() + '  ' + s); if (this.log.length > 200) this.log.shift(); }
   load() {
     try {
       const d = JSON.parse(fs.readFileSync(STATE, 'utf8'));
-      Object.assign(this.settings, d.settings || {}); this.boards = d.boards?.length ? d.boards : this.boards; this.activeBoard = d.activeBoard || 'main';
-      this.links = d.links || []; this.elements = d.elements || [];
+      Object.assign(this.settings, d.settings || {}); this.boards = d.boards?.length ? d.boards : this.boards; this.activeBoard = d.activeBoard || this.boards[0].id;
+      this.links = (d.links || []).map((l) => ({ ...l, kind: 'colleague' })); this.elements = d.elements || []; // every link is between colleagues (older canvases had master/subordinate links)
       if (this.settings.restoreLastCanvas) this.workers = (d.workers || []).map((m) => new Worker(m, this));
     } catch {}
+    this.migrateAccess();
   }
   save() { try { fs.writeFileSync(STATE, JSON.stringify({ settings: this.settings, boards: this.boards, activeBoard: this.activeBoard, links: this.links, elements: this.elements, workers: this.workers.map((w) => w.m) }, null, 1)); } catch {} }
   find(id) { return this.workers.find((w) => w.m.id === id); }
+  // ---- folder access ----
+  // The folders a worker may use: folder nodes connected to it (or to a group it is in), each read & write ("rw") or read only ("r").
+  access(w) {
+    const rw = [], ro = [], folders = [], missing = [], blocked = [];
+    for (const el of this.elements) {
+      if (el.kind !== 'folder' || !el.config || !el.config.path) continue;
+      const modes = el.config.modes || {}; let mode = null;
+      for (const t of el.config.targets || []) {
+        const hit = t === w.m.id || (() => { const g = this.elements.find((e) => e.id === t && e.kind === 'group'); return !!g && this.hub.members(g).includes(w); })();
+        if (hit) mode = mode === 'rw' || modes[t] !== 'r' ? 'rw' : 'r';
+      }
+      if (!mode) continue;
+      const p = path.resolve(el.config.path);
+      if (unsafeFolder(p)) { blocked.push(p); continue; }
+      if (!fs.existsSync(p)) { if (mode === 'rw') missing.push(el); continue; }
+      (mode === 'rw' ? rw : ro).push(p); folders.push({ id: el.id, title: el.title || path.basename(p), path: p, mode });
+    }
+    const roOnly = ro.filter((p) => !rw.some((x) => normP(x) === normP(p)));
+    const keep = rw.find((p) => normP(p) === normP(w.m.startFolder || '')), cwd = keep || rw[0] || w.workspace; // keep its start folder while it is still granted
+    w.m.startFolder = keep || rw[0] || '';
+    return { cwd, rw, ro: roOnly, folders, missing: rw.length ? [] : missing, blocked, sig: JSON.stringify([normP(cwd), rw.map(normP).sort(), roOnly.map(normP).sort()]) };
+  }
+  // Claude Code: deny edits inside read-only folders (rules use //c/... paths). Kept outside every folder a worker can reach.
+  policyFile(w, acc) {
+    if ((w.m.agent || 'claude') !== 'claude') return '';
+    const f = path.join(POLICY, w.m.id + '.json');
+    const perms = { deny: acc.ro.map((p) => 'Edit(' + rulePath(p) + '/**)') };
+    try { fs.mkdirSync(POLICY, { recursive: true }); fs.writeFileSync(f, JSON.stringify({ permissions: perms }, null, 1)); return f; } catch { return ''; }
+  }
+  // connect a worker to a folder node for this path (reusing one already on its canvas)
+  grantFolder(w, p, mode) {
+    if (!p) return null; p = path.resolve(p);
+    if (unsafeFolder(p)) { this.toast(`Can't give access to ${p}: it contains Asterris' own data. Pick a project folder inside it.`); return null; }
+    const b = w.m.boardId || 'main';
+    let el = this.elements.find((e) => e.kind === 'folder' && (e.boardId || 'main') === b && e.config && e.config.path && normP(e.config.path) === normP(p));
+    if (!el) {
+      const n = this.elements.filter((e) => e.kind === 'folder' && (e.boardId || 'main') === b && Math.abs(e.x - (w.m.x - 400)) < 50).length;
+      el = { id: uid().replace(/-/g, ''), kind: 'folder', boardId: b, title: path.basename(p) || p, x: w.m.x - 400, y: w.m.y + n * 200, w: 340, h: 180, workerId: null, config: { path: p, targets: [], modes: {} }, data: null };
+      this.elements.push(el);
+    }
+    el.config.targets = el.config.targets || []; el.config.modes = el.config.modes || {};
+    if (!el.config.targets.includes(w.m.id)) el.config.targets.push(w.m.id);
+    el.config.modes[w.m.id] = mode === 'r' ? 'r' : 'rw';
+    return el;
+  }
+  // canvases from before folder nodes: each worker's folder becomes a folder node connected to it (never the home folder or a drive root)
+  migrateAccess() {
+    let n = 0;
+    for (const w of this.workers) {
+      if (w.m.access) continue; w.m.access = 1; const p = w.m.cwd;
+      if (p && !inside(p, WS) && !unsafeFolder(p) && (fs.existsSync(p) || (w.m.repo && w.m.repo.remote))) { this.grantFolder(w, p, 'rw'); n++; }
+    }
+    if (n) this.addLog(`Gave ${n} worker(s) folder nodes for the folders they were using`);
+  }
+  // connected folders changed: restart the worker (same conversation) so its agent gets exactly the new folders
+  checkAccess() {
+    for (const w of this.workers) {
+      if (!w.pty || w.cloning || w.accessSig == null) continue;
+      if (this.access(w).sig === w.accessSig) continue;
+      if (w.state === 'Busy' || w.state === 'Starting') { if (!w.accessWait) { w.accessWait = true; this.hub.ev(w, 'task', 'Folder access changed: it restarts with the new folders when this turn ends'); } continue; }
+      this.addLog(`${w.m.name}: folder access changed, restarting`); this.hub.ev(w, 'task', 'Folder access changed: restarted with the new folders'); w.start();
+    }
+  }
+  toast(text) { this.listeners.forEach((cb) => cb({ type: 'toast', text })); }
+  unsafeFolder(p) { return unsafeFolder(p); }
   addWorker(x, y, cwd, agent) {
-    const n = this.workers.length + 1, m = { id: uid(), name: 'Worker ' + n, x, y, cols: this.settings.defaultCols, rows: this.settings.defaultRows, cwd: cwd || this.settings.defaultFolder, sessionId: uid(),
+    const n = this.workers.length + 1, m = { id: uid(), name: 'Worker ' + n, x, y, cols: this.settings.defaultCols, rows: this.settings.defaultRows, cwd: '', access: 1, sessionId: uid(),
       colorIndex: this.workers.length ? Math.max(...this.workers.map((w) => w.m.colorIndex)) + 1 : 0, agent: AGENTS[agent] ? agent : (AGENTS[this.settings.defaultAgent] ? this.settings.defaultAgent : 'claude'), boardId: this.activeBoard, w: 720, h: 540, model: '', effort: '', ultracode: false, mission: '', view: 'full' };
-    m.colorIndex %= COLORS; const w = new Worker(m, this); this.workers.push(w); w.start(); this.addLog(`Created ${m.name}`); return w;
+    m.colorIndex %= COLORS; const w = new Worker(m, this); this.workers.push(w);
+    if (cwd) this.grantFolder(w, cwd, 'rw'); // a folder picked for the new worker becomes a folder node connected to it
+    w.start(); this.addLog(`Created ${m.name}`); return w;
   }
   reviveWorker(m) { // undo of close, or a worker from a cloud-saved canvas (new session on this machine)
     m = { cols: this.settings.defaultCols, rows: this.settings.defaultRows, sessionId: uid(), w: 720, h: 540, model: '', effort: '', ultracode: false, mission: '', view: 'full', agent: 'claude', colorIndex: 0, boardId: this.activeBoard, ...m };
-    if ((!m.cwd || !fs.existsSync(m.cwd)) && !(m.repo && m.repo.remote)) m.cwd = this.settings.defaultFolder; // with a repo, start() fetches it
-    const w = new Worker(m, this); this.workers.push(w); w.start(); this.addLog(`Restored ${m.name}`); return w; } // undo of close: the session resumes
+    const w = new Worker(m, this); this.workers.push(w); this.migrateAccess(); // a worker from an older cloud save gets a folder node for its folder
+    w.start(); this.addLog(`Restored ${m.name}`); return w; } // undo of close: the session resumes
   // ---- source code: remember each worker's git repo so a canvas opened on another computer can fetch it ----
   git(cwd, args) { return new Promise((res) => require('child_process').execFile('git', args, { cwd, timeout: 600000, windowsHide: true, maxBuffer: 8 << 20, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } }, (e, out, err) => res(e ? { ok: false, err: String(err || e.message) } : { ok: true, out: String(out).trim() }))); }
   cleanRemote(u) { return String(u || '').trim().replace(/^(https?:\/\/)[^@/]+@/i, '$1'); } // never store tokens embedded in remote URLs
   refreshRepos() {
     if (Date.now() - (this.repoAt || 0) < 60000) return; this.repoAt = Date.now();
     for (const w of this.workers) {
-      const cwd = w.m.cwd; if (!cwd || !fs.existsSync(cwd)) continue;
+      const cwd = w.m.cwd; if (!cwd || !fs.existsSync(cwd) || w.state === 'Remote') continue; // another computer's worker: it knows its repo
       (async () => {
         const top = await this.git(cwd, ['rev-parse', '--show-toplevel']); if (!top.ok) { if (w.m.repo) { delete w.m.repo; this.lastJson = ''; } return; }
         const [rem, br] = await Promise.all([this.git(cwd, ['remote', 'get-url', 'origin']), this.git(cwd, ['branch', '--show-current'])]);
@@ -193,9 +395,37 @@ class Core {
         if (JSON.stringify(repo) !== JSON.stringify(w.m.repo || null)) { if (repo) w.m.repo = repo; else delete w.m.repo; this.lastJson = ''; this.save(); }
       })().catch(() => {});
     }
+    this.refreshFolderRepos();
   }
-  async ensureSource(w) {
-    const r = w.m.repo, base = this.settings.defaultFolder || os.homedir(); if (!r || !r.remote) return null;
+  // Folder nodes remember their git repo (remote, branch, commit, uncommitted files) and their path on each computer, so a
+  // canvas taken over on another computer can clone or find each folder (handoff.js). Only the computer running the canvas updates them.
+  // a canvas that lives on another computer: this one never reads its own disk on that canvas's behalf
+  elsewhere(b) { return !!this.handoff.hosts[this.handoff.board(b)] && !this.handoff.isMine(b); }
+  refreshFolderRepos() {
+    const dev = this.handoff.device.id;
+    for (const el of this.elements) {
+      if (el.kind !== 'folder' || !el.config || !el.config.path) continue;
+      if (this.elsewhere(el.boardId)) continue;
+      const p = el.config.path; if (!fs.existsSync(p)) continue;
+      (async () => {
+        const repo = await this.repoInfo(p), c = el.config; let ch = false;
+        if (repo && JSON.stringify(repo) !== JSON.stringify(c.repo || null)) { c.repo = repo; ch = true; }
+        else if (!repo && c.repo) { delete c.repo; ch = true; }
+        if (!c.paths || c.paths[dev] !== p) { c.paths = { ...(c.paths || {}), [dev]: p }; ch = true; }
+        if (ch) { this.lastJson = ''; this.save(); }
+      })().catch(() => {});
+    }
+  }
+  async repoInfo(dir) {
+    const top = await this.git(dir, ['rev-parse', '--show-toplevel']); if (!top.ok) return null;
+    const up = await this.git(dir, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']), name = up.ok && up.out.includes('/') ? up.out.split('/')[0] : 'origin';
+    let rem = await this.git(dir, ['remote', 'get-url', name]); if (!rem.ok && name !== 'origin') rem = await this.git(dir, ['remote', 'get-url', 'origin']);
+    const [br, head, st] = await Promise.all([this.git(dir, ['branch', '--show-current']), this.git(dir, ['rev-parse', 'HEAD']), this.git(dir, ['status', '--porcelain'])]);
+    const root = path.normalize(top.out), dirty = st.ok && st.out ? st.out.split('\n').filter(Boolean).map((l) => l.slice(3).trim()) : [];
+    return { remote: rem.ok ? this.cleanRemote(rem.out) : '', branch: br.ok ? br.out : '', rel: path.relative(root, path.normalize(dir)).replace(/\\/g, '/'), name: path.basename(root), head: head.ok ? head.out : '', dirty: dirty.slice(0, 30), dirtyN: dirty.length };
+  }
+  async ensureSource(w, repo) {
+    const r = repo || w.m.repo, base = this.settings.projectsFolder || this.settings.defaultFolder || os.homedir(); if (!r || !r.remote) return null;
     const name = (r.name || r.remote.split('/').pop() || 'project').replace(/\.git$/, '').replace(/[^\w.-]/g, '_');
     const sub = (dir) => { const d = r.rel ? path.join(dir, r.rel) : dir; return fs.existsSync(d) ? d : dir; };
     let target = path.join(base, name);
@@ -205,7 +435,7 @@ class Core {
       target = path.join(base, name + '-asterris');
       if (fs.existsSync(target)) return null;
     }
-    w.term.write('Cloning into ' + target + ' …\r\n');
+    w.term.write('Cloning into ' + target + ' …\r\n'); try { fs.mkdirSync(base, { recursive: true }); } catch {}
     let res = await this.git(base, ['clone', ...(r.branch ? ['--branch', r.branch] : []), '--', r.remote, target]);
     if (!res.ok && r.branch) res = await this.git(base, ['clone', '--', r.remote, target]); // branch may not exist on the remote yet
     if (!res.ok) { w.term.write('\x1b[31m' + res.err.split('\n').filter(Boolean).slice(-2).join('\r\n') + '\x1b[0m\r\n'); return null; }
@@ -222,7 +452,13 @@ class Core {
   sessionExists(id) { return !!this.sessionPath(id); }
   intro(w) {
     const peers = this.links.filter((l) => l.from === w.m.id || l.to === w.m.id).map((l) => this.find(l.from === w.m.id ? l.to : l.from)?.m.name).filter(Boolean);
-    return `You are "${w.m.name}", a worker on an Asterris canvas.${peers.length ? ' Connected to: ' + peers.join(', ') + '.' : ''}\nTo show something on the canvas write JSON files into ${path.join(w.busDir, 'figures')}. First read index.json there (elements linked to you). <elementId>.json updates an element; new-<anything>.json creates one, e.g. {"kind":"figure","title":"Result","data":{...}}. A figure's data can be a chart {"chartType":"bar|line|pie|scatter","labels":[..],"series":[{"name":"n","values":[..]}]}, or {"svg":"<svg>"}, {"image":"url"}, or {"text":"...","caption":"..."}. Write files atomically.` + this.hub.introExtra(w) + ` Reply briefly to confirm you understand.`;
+    return `You are "${w.m.name}", a worker on an Asterris canvas.${peers.length ? ' Connected to: ' + peers.join(', ') + '.' : ''}\nTo show something on the canvas write JSON files into ${path.join(w.busDir, 'figures')}. First read index.json there (elements linked to you). <elementId>.json updates an element; new-<anything>.json creates one, e.g. {"kind":"figure","title":"Result","data":{...}}. A figure's data can be a chart {"chartType":"bar|line|pie|scatter","labels":[..],"series":[{"name":"n","values":[..]}]}, or {"svg":"<svg>"}, {"image":"url"}, or {"text":"...","caption":"..."}. Write files atomically, using your file-writing tool rather than shell commands (shell commands need the user's approval).` + this.accessText(w) + this.hub.introExtra(w) + this.instruct.textFor(w) + ` Reply briefly to confirm you understand.`;
+  }
+  accessText(w) { // what this worker may touch; part of the setup message, so it is re-sent whenever its folders change
+    const a = this.access(w), list = a.folders.map((f) => `${f.path} (${f.mode === 'rw' ? 'read & write' : 'read only'})`);
+    return `
+Folder access is set by the user on the canvas. ${list.length ? 'You may use these folders: ' + list.join('; ') + '.' : 'No project folders are connected to you yet.'}` +
+      ` Your own private workspace is ${w.workspace}. Do not read or change anything outside these folders (and the canvas folder above); if you need another folder, ask the user to connect it to you on the canvas instead of working around it.`;
   }
   rescanAgents() {
     if (this.agentScan) this.agentScan = { ...this.agentScan, scanning: true }; this.lastJson = '';
@@ -239,43 +475,73 @@ class Core {
       this.lastJson = ''; this.rescanAgents();
     });
   }
-  chat(w) {
-    if (w.m.agent && w.m.agent !== 'claude') return []; // only Claude Code keeps a readable transcript; others show their terminal
-    const e = this.chatTurns.get(w.m.id) || {}; if (Date.now() - (e.checked || 0) < 500) return e.turns || [];
-    e.checked = Date.now(); const p = this.sessionPath(w.m.sessionId);
+  // A worker's whole conversation (Claude Code transcript), parsed incrementally: only the bytes added since last time are read,
+  // and every turn is kept (numbered by `i`), so the chat can scroll back to the start. The state carries the latest CHAT_LIVE
+  // turns; the UI asks for older ones ('chatOlder') as you scroll up.
+  chatLog(w) {
+    if (w.m.agent && w.m.agent !== 'claude') return null; // only Claude Code keeps a readable transcript; others show their terminal
+    let e = this.chatTurns.get(w.m.id);
+    if (!e || e.sid !== w.m.sessionId) { e = { sid: w.m.sessionId, turns: [], base: 0, off: 0, rest: null, path: '' }; this.chatTurns.set(w.m.id, e); }
+    if (Date.now() - (e.checked || 0) < 500) return e;
+    e.checked = Date.now();
+    const p = this.sessionPath(w.m.sessionId); if (!p) return e;
     try {
-      if (p) {
-        const st = fs.statSync(p);
-        if (st.size !== e.size) {
-          e.size = st.size; const fd = fs.openSync(p, 'r'), len = Math.min(st.size, 600000), buf = Buffer.alloc(len); fs.readSync(fd, buf, 0, len, st.size - len); fs.closeSync(fd);
-          const turns = [];
-          for (const ln of buf.toString('utf8').split('\n')) {
-            if (ln[0] !== '{') continue; let r; try { r = JSON.parse(ln); } catch { continue; }
-            if (r.isMeta || r.isSidechain || (r.type !== 'user' && r.type !== 'assistant')) continue;
-            const c = r.message?.content;
-            const add = (t) => { t = (t || '').trim(); if (!t || /^<(command-|system-reminder|local-command)|^Caveat:|^\[Request interrupted/.test(t)) return; turns.push({ role: r.type, text: t.length > 4000 ? t.slice(0, 4000) + '…' : t }); };
-            if (typeof c === 'string') add(c);
-            else if (Array.isArray(c)) for (const b of c) {
-              if (b.type === 'text') add(b.text);
-              else if (b.type === 'tool_use' && r.type === 'assistant') turns.push({ role: 'tool', text: (b.name === 'Bash' ? 'Ran Bash: ' + String(b.input?.command || '').split('\n')[0] : (b.name + ' ' + path.basename(b.input?.file_path || '')).trim()).slice(0, 160) });
-            }
-          }
-          e.turns = turns.slice(-80);
+      const st = fs.statSync(p);
+      if (p !== e.path || st.size < e.off) { e.turns = []; e.base = 0; e.off = 0; e.rest = null; e.path = p; } // a different / rewritten file: start over
+      if (st.size === e.off) return e;
+      let skip = false;
+      if (!e.off && st.size > CHAT_READ_MAX) { e.off = st.size - CHAT_READ_MAX; skip = true; } // a huge transcript: read its last 48 MB
+      const fd = fs.openSync(p, 'r');
+      try {
+        while (e.off < st.size) {
+          const len = Math.min(8 << 20, st.size - e.off), chunk = Buffer.alloc(len); fs.readSync(fd, chunk, 0, len, e.off); e.off += len;
+          let buf = e.rest ? Buffer.concat([e.rest, chunk]) : chunk, start = 0;
+          if (skip) { const nl = buf.indexOf(10); if (nl < 0) { e.rest = buf; continue; } start = nl + 1; skip = false; } // drop the partial first line
+          const end = buf.lastIndexOf(10); if (end < start) { e.rest = buf.subarray(start); continue; }
+          for (const ln of buf.subarray(start, end).toString('utf8').split('\n')) this.chatLine(e, ln);
+          e.rest = end + 1 < buf.length ? Buffer.from(buf.subarray(end + 1)) : null; // a line still being written
         }
-      }
+      } finally { fs.closeSync(fd); }
+      if (e.turns.length > CHAT_KEEP) { const k = e.turns.length - CHAT_KEEP; e.turns.splice(0, k); e.base += k; }
     } catch {}
-    this.chatTurns.set(w.m.id, e); return e.turns || [];
+    return e;
   }
+  chatLine(e, ln) {
+    if (ln[0] !== '{') return; let r; try { r = JSON.parse(ln); } catch { return; }
+    if (r.isMeta || r.isSidechain || (r.type !== 'user' && r.type !== 'assistant')) return;
+    const c = r.message?.content, push = (role, text) => e.turns.push({ i: e.base + e.turns.length, role, text });
+    const add = (t) => { t = (t || '').trim(); if (r.type === 'user') t = t.replace(/<\/?pasted_content[^>]*>/g, '').trim(); if (!t || /^<(command-|system-reminder|local-command)|^Caveat:|^\[Request interrupted/.test(t)) return; push(r.type, t.length > CHAT_TEXT_MAX ? t.slice(0, CHAT_TEXT_MAX) + '…' : t); };
+    if (typeof c === 'string') add(c);
+    else if (Array.isArray(c)) for (const b of c) {
+      if (b.type === 'text') add(b.text);
+      else if (b.type === 'tool_use' && r.type === 'assistant') push('tool', (/^(Bash|PowerShell)$/.test(b.name) ? 'Ran ' + b.name + ': ' + String(b.input?.command || '').split('\n')[0] : (b.name + ' ' + path.basename(b.input?.file_path || '')).trim()).slice(0, 160));
+    }
+  }
+  chat(w) { const e = this.chatLog(w); return e ? e.turns.slice(-CHAT_LIVE) : []; } // the latest turns (state, hub, assistant)
   clean(s, n) {
     const o = [];
     for (const raw of s.split('\n')) { const l = raw.trimEnd().replace(/^[│|╭╮╰╯]+|[│|╭╮╰╯]+$/g, '').trimEnd(); if (l && /^[─━═ ]+$/.test(l)) continue; if (!l.trim() && (!o.length || !o[o.length - 1])) { if (o.length) o.push(''); continue; } o.push(l); }
     while (o.length && !o[o.length - 1]) o.pop(); return o.slice(-n).join('\n');
+  }
+  // phases that run by themselves (start-up, auto-answered folder trust, introductions): the UI shows this status text instead of a choice menu
+  prep(w, scr) {
+    if (this.settings.autoIntro !== false && (w.introducing || w.queue.some((q) => q.kind === 'intro'))) return w.introLabel || 'Introducing workers…';
+    // a start-up menu nothing answers automatically (sign-in method, theme picker...) is a real question: once the screen settles, show it
+    if (w.state === 'Starting' && Date.now() - w.lastOutput > 1500 && !trustPrompt(scr) && this.dialog(scr, false)) return '';
+    // still "starting" after 30s on a quiet screen: the agent is showing something we don't recognise (a sign-in, an update
+    // notice...); stop saying "getting ready" so its own screen is what you see
+    if (w.state === 'Starting' && Date.now() - w.startedAt > 30000 && Date.now() - w.lastOutput > 5000) return '';
+    if (['Queued', 'Cloning', 'Starting'].includes(w.state)) return 'Getting worker ready…';
+    if (this.settings.autoTrustFolders && w.state !== 'Shell' && trustPrompt(scr)) return 'Getting worker ready…';
+    return '';
   }
   dialog(scr, shell) {
     if (shell || !scr.trim()) return null;
     const lines = scr.split('\n').map((l) => l.replace(/[│─╭╮╰╯┃━┌┐└┘|]/g, ' ').trimEnd()); while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
     const re = /^\s*([❯>›●▶→]\s*)?(\d{1,2})[.)]\s+(.+)$/;
     let fi = lines.map((l) => DIALOG_FOOT.test(l)).lastIndexOf(true);
+    // an open menu's footer is at the bottom of the screen: one with more output below it was answered already
+    if (fi >= 0 && lines.slice(fi + 1).filter((l) => l.trim()).length > 3) return null;
     if (fi < 0) { // no footer hint (e.g. Gemini CLI's trust prompt): a highlighted numbered option near the bottom still means a choice is open
       const sl = lines.map((l) => /^\s*[❯›●▶→]\s*\d{1,2}[.)]\s+\S/.test(l)).lastIndexOf(true);
       if (sl < 0 || sl < lines.length - 12) return null;
@@ -297,6 +563,30 @@ class Core {
     const body = lines.slice(top, fi).filter((l, i) => !optLines.has(top + i) && l.trim()).join('\n');
     return { title: (body.split('\n')[0] || 'Choose an option').trim(), body, options: opts, kind: 'choice', selectedIndex: sel };
   }
+  // Pick option i in the worker's open menu: move the highlight one step at a time, checking the screen after each step, then
+  // Enter. With `text`: the option is a free-text one ("Type something."), so type the text into it before Enter.
+  pick(w, i, text) {
+    const d0 = !w.choosing && this.dialog(w.screenText(), false); if (!d0 || !d0.options[i]) return false;
+    const want = d0.options[i].label; w.choosing = true;
+    const done = async () => { await sleep(80); if (text) { w.input(text); await sleep(250 + Math.min(1500, text.length * 3)); } w.input('\r'); };
+    (async () => {
+      try {
+        let sent = 0, stuck = 0, prev = d0.selectedIndex;
+        for (let step = 0; step < 40; step++) {
+          const d = this.dialog(w.screenText(), false); if (!d) return; // the menu closed meanwhile
+          let t = d.options.findIndex((o) => o.label === want); if (t < 0) t = Math.min(i, d.options.length - 1);
+          if (t === d.selectedIndex) return await done();
+          if (d.selectedIndex !== prev) stuck = 0;
+          else if (step && ++stuck >= 2) { // the highlight can't be read from the screen: count the steps instead
+            const left = Math.abs(i - d0.selectedIndex) - sent; for (let k = 0; k < left; k++) { w.input(i > d0.selectedIndex ? '\x1b[B' : '\x1b[A'); await sleep(120); }
+            return await done();
+          }
+          prev = d.selectedIndex; w.input(t > d.selectedIndex ? '\x1b[B' : '\x1b[A'); sent++; await sleep(150);
+        }
+      } finally { w.choosing = false; }
+    })();
+    return true;
+  }
   pollFigures() {
     for (const w of this.workers) {
       const dir = path.join(w.busDir, 'figures'); let files; try { files = fs.readdirSync(dir); } catch { continue; }
@@ -316,12 +606,14 @@ class Core {
         }
         try { fs.unlinkSync(fp); } catch {}
         if (f.startsWith('new-')) {
-          const kind = o.kind === 'chart' ? 'figure' : (o.kind || 'figure'), ex = mine.find((e) => e.kind === kind), data = o.data ?? o;
+          const kind = o.kind === 'chart' ? 'figure' : (o.kind || 'figure');
+          if (!['figure', 'note', 'data', 'browser'].includes(kind)) { w.queue.push({ kind: 'note', text: `[Asterris] Workers can only create figure, note, data and browser cards; ${f} (kind "${kind}") was ignored.` }); this.hub.ev(w, 'msg-fail', `Card file ${f} ignored: workers can't create "${kind}" cards`); continue; }
+          const ex = mine.find((e) => e.kind === kind), data = o.data ?? o;
           const url = kind === 'browser' ? (o.url || (o.data && o.data.url) || '') : '';
           if (ex) { if (kind === 'browser') { if (url) ex.config = { ...(ex.config || {}), url: this.hub.toUrl(url, w) }; } else ex.data = data; if (o.title) ex.title = o.title; }
           else this.elements.push({ id: uid(), kind, boardId: w.m.boardId, title: o.title || f.slice(4, -5), x: w.m.x + w.m.w + 40, y: w.m.y, w: kind === 'browser' ? 760 : 360, h: kind === 'browser' ? 520 : 300, workerId: w.m.id, config: url ? { url: this.hub.toUrl(url, w) } : {}, data: kind === 'browser' ? null : data });
         } else {
-          let e = this.elements.find((x) => x.id === f.slice(0, -5));
+          let e = this.elements.find((x) => x.id === f.slice(0, -5) && x.workerId === w.m.id); // only cards connected to this worker
           if (!e) { // stale id (card was deleted/replaced): use this worker's current card of the same kind if there is exactly one
             const kind = o.url || o.path || (o.config && o.config.url) ? 'browser' : o.kind || null;
             const cands = this.elements.filter((x) => x.workerId === w.m.id && (!kind || x.kind === kind));
@@ -339,27 +631,62 @@ class Core {
       }
     }
   }
+  // Linked copies (Ctrl+C / Ctrl+V of a figure): a card of its own (place, size, title, live/frozen, chart options) that keeps
+  // showing the original's latest data. It has no connections of its own; deleting either one leaves the other.
+  syncLinked() {
+    let changed = false;
+    for (const e of this.elements) {
+      const src = e.config && e.config.linkOf; if (!src) continue;
+      const o = this.elements.find((x) => x.id === src); if (!o) continue; // original deleted: the copy keeps the last data it had
+      if (JSON.stringify(o.data) !== JSON.stringify(e.data)) { e.data = o.data == null ? null : JSON.parse(JSON.stringify(o.data)); changed = true; }
+    }
+    if (changed) this.save();
+  }
   tick() {
-    this.workers.forEach((w) => w.updateState()); this.pollFigures(); this.hub.afterTick(); this.hub.pollOutbox(); this.hub.pollGit(); this.hub.pollEmbeds(); this.hub.pollWatches(); this.refreshRepos();
+    if (this.remote.ctx) return; // in the middle of another computer's action: send state once it is done
+    this.syncLinked();
+    this.workers.forEach((w) => w.updateState()); this.checkAccess(); this.pollFigures(); this.telemetry.poll(); this.instruct.poll(); this.hub.afterTick(); this.hub.pollOutbox(); this.hub.pollGit(); this.hub.pollEmbeds(); this.hub.pollWatches(); this.refreshRepos(); this.handoff.tick(); this.canvasSync.tick(); this.remote.tick();
     const sel = this.find(this.selected) || this.workers[0]; if (sel) this.selected = sel.m.id;
     const screen = sel ? sel.screenText() : '';
     const s = { detail: this.detail, summary: '', summarizing: false, selected: this.selected, boards: this.boards, activeBoard: this.activeBoard, theme: this.settings.theme, savedCalls: 0,
       workers: this.workers.map((w) => {
-        const scr = w.screenText(), m = w.m;
-        return { repo: m.repo || null, noSource: !!m.noSource, sessionId: m.sessionId, agentStarted: !!m.agentStarted, auth: m.auth || 'subscription', agent: w.m.agent || 'claude', noChat: !!(w.m.agent && w.m.agent !== 'claude'), chat: this.chat(w), dialog: this.dialog(scr, w.state === 'Shell'), id: m.id, model: m.model, effort: m.effort, ultracode: m.ultracode, view: m.view || 'full', name: m.name, cwd: m.cwd, state: w.state, queue: w.queue.length,
-          board: m.boardId, x: m.x, y: m.y, w: m.w, h: m.h, color: m.colorIndex, out: this.clean(scr, 40),
+        const scr = w.screenText(), m = w.m, log = this.chatLog(w), chat = log ? log.turns.slice(-CHAT_LIVE) : [];
+        // workers without a readable transcript show their screen as text: give that view a long history to scroll back through
+        const raw = !chat.length || (m.agent && m.agent !== 'claude');
+        return { repo: m.repo || null, noSource: !!m.noSource, sessionId: m.sessionId, agentStarted: !!m.agentStarted, auth: m.auth || 'subscription', agent: w.m.agent || 'claude', noChat: !!(w.m.agent && w.m.agent !== 'claude'), chat, chatFrom: log ? log.base : 0, inbox: this.hub.inboxOf(w), shells: this.shells.of(w), dialog: this.dialog(scr, w.state === 'Shell'), id: m.id, model: m.model, effort: m.effort, ultracode: m.ultracode, autoMode: !!m.autoMode, view: m.view || 'full', termView: !!m.termView, name: m.name, cwd: m.cwd, state: w.state, introducing: !!w.introducing, prep: this.prep(w, scr), confine: (AGENTS[w.m.agent] || AGENTS.claude).confine || 'none', private: !m.startFolder, queue: w.queue.length,
+          board: m.boardId, x: m.x, y: m.y, w: m.w, h: m.h, color: m.colorIndex, out: raw ? this.clean(w.screenText(800), 800) : this.clean(scr, 40),
           last: scr.split('\n').map((l) => l.trim()).filter((l) => l.length > 3 && ![...l].every((c) => '─━│|╭╮╰╯ '.includes(c))).pop() || '' };
       }),
-      events: this.hub.events.slice(-300), groups: this.hub.groups(), agents: this.agentScan || null, agentInstalls: this.installs || {}, apiKeys: this.keys.state(), git: this.hub.gitState(), diffs: this.hub.diffs.state(), links: this.links, elements: this.elements, ...this.assistant.state(), history: this.history.state(), screen: this.detail === 0 ? screen : '', title: '', routines: [], proposals: [], log: this.log.slice(-200), settings: this.settings };
+      events: this.hub.events.slice(-300), groups: this.hub.groups(), agents: this.agentScan || null, agentInstalls: this.installs || {}, apiKeys: this.keys.state(), git: this.hub.gitState(), diffs: this.hub.diffs.state(), links: this.links, elements: this.elements, ...this.assistant.state(), ...this.telemetry.state(), ...this.instruct.state(), ...this.handoff.state(), history: this.history.state(), screen: this.detail === 0 ? screen : '', title: '', routines: [], proposals: [], log: this.log.slice(-200), settings: this.settings };
+    this.remote.publish(s); this.remote.overlay(s); // send ours to whoever is watching; show other computers' workers live
     const j = JSON.stringify(s); if (j === this.lastJson) return; this.lastJson = j; this.listeners.forEach((cb) => cb(s));
   }
   handle(r) {
+    if (r.type === 'remoteIn') { this.remote.receive(r.msg); return; }
+    if (r.type === 'remoteStatus') { this.remote.setConnected(r.connected); return; }
+    if (r.type === 'remoteDirect') { this.remote.setDirect(r.ids); return; }
+    if (this.remote.route(r)) { this.tick(); return; } // about a canvas that lives on another computer
     const W = () => this.find(r.id); this.lastJson = '';
     if (r.type === 'importLayout' && r.layout && Array.isArray(r.layout.workers)) { // load a cloud-saved canvas (undoable)
       this.history.before({ type: 'importLayout' }); this.history.restore(r.layout); this.addLog('Loaded canvas from cloud');
       this.listeners.forEach((cb) => cb({ type: 'toast', text: 'Loaded your canvas from the cloud' })); this.save(); this.tick(); return;
     }
     if (r.type === 'undo' || r.type === 'redo') { const msg = this.history[r.type](); this.listeners.forEach((cb) => cb({ type: 'toast', text: msg })); this.save(); this.tick(); return; }
+    if (r.type === 'folderStatsReset') { this.telemetry.reset(r.id); this.lastJson = ''; this.tick(); return; }
+    if (r.type === 'outsideReset') { this.telemetry.resetOutside(r.id); this.lastJson = ''; this.tick(); return; }
+    if (this.handoff.handle(r)) return; // signed-in account, canvas hosts, handoff / takeover
+    if (this.explorer.handle(r)) return; // folder-node file explorer (UI only)
+    if (this.renderWatch.handle(r)) return; // a worker's card rendered blank: re-prompt that worker
+    if (this.code.handle(r)) return; // code editor nodes: open / save / reload
+    { const ir = this.instruct.handle(r); if (ir) { if (ir === 'save') { this.save(); this.tick(); } return; } } // instruct card edits (UI only)
+    { const cr = this.cards.handle(r); if (cr) { if (cr === 'save') { this.save(); this.tick(); } return; } } // file drops, figure freeze, open/reveal
+    if (r.type === 'chatOlder') { // the chat was scrolled to the top: send the turns before `before` (UI only)
+      const w = this.find(r.id), e = w && this.chatLog(w); if (!e) return;
+      const before = +r.before || 0, n = Math.max(1, Math.min(300, +r.n || 150)), end = Math.max(0, Math.min(e.turns.length, before - e.base));
+      this.emit({ type: 'chatOlder', id: r.id, sid: e.sid, from: e.base, turns: e.turns.slice(Math.max(0, end - n), end) }); return;
+    }
+    if (r.type === 'termAttach') { this.find(r.id)?.snap(); return; } // a terminal view (re)opened: send it the current screen
+    if (r.type === 'termResize') { const w = this.find(r.id); if (w && w.m.termView) { w.resize(+r.cols || w.m.cols, +r.rows || w.m.rows); this.save(); } return; }
     this.history.before(r);
     { const hr = this.hub.handle(r); if (hr === 'noSave') return; if (hr) { this.save(); this.tick(); return; } }
     switch (r.type) {
@@ -383,10 +710,25 @@ class Core {
         break;
       }
       case 'setApiKey': { const err = this.keys.set(r.provider, r.key); this.listeners.forEach((cb) => cb({ type: 'toast', text: err || (r.key ? 'API key saved (encrypted on this computer)' : 'API key removed') })); this.lastJson = ''; this.tick(); return; }
-      case 'closeWorker': { const w = W(); if (w) { w.stop(); this.workers = this.workers.filter((x) => x !== w); this.links = this.links.filter((l) => l.from !== r.id && l.to !== r.id); } break; }
+      case 'closeWorker': { const w = W(); if (w) { w.stop(); this.workers = this.workers.filter((x) => x !== w); this.links = this.links.filter((l) => l.from !== r.id && l.to !== r.id); } break; } // folder nodes keep the id so undo restores the access
       case 'rename': if (W() && String(r.name || '').trim()) W().m.name = r.name.trim(); break;
       case 'input': W()?.input(r.data); break;
-      case 'send': if (W() && String(r.text || '').trim()) W().queue.push({ kind: 'user', text: this.hub.withMentions(W(), r.text.trim()), display: r.text.trim() }); break;
+      case 'send': {
+        const w = W(), files = (Array.isArray(r.files) ? r.files : []).filter((f) => typeof f === 'string' && f.startsWith(BUS + path.sep) && fs.existsSync(f));
+        let t = cleanPaste(r.text); if (!w || (!t && !files.length)) break;
+        // The worker is waiting on a question with a free-text answer (Claude's "Type something.", "Other"...): the message is that
+        // answer, typed into the question right away. Queued instead, it would wait for an idle that never comes while the question is open.
+        const d = !files.length && w.pty && this.dialog(w.screenText(), false), ti = d ? d.options.findIndex((o) => /^(Type something|Other\b|Something else)/i.test(o.label)) : -1;
+        if (ti >= 0) { this.pick(w, ti, t.replace(/\s*\n\s*/g, ' ')); this.hub.ev(w, 'task', 'Answered its question: ' + t.slice(0, 120)); break; }
+        if (files.length) t = (t || 'Have a look at the attached file' + (files.length > 1 ? 's.' : '.')) + '\n\n[Asterris] Attached files (open them with your file-reading tools; images can be viewed directly):\n' + files.map((f) => '- ' + f).join('\n');
+        w.queue.push({ kind: 'user', text: this.hub.withMentions(w, t), display: t }); break;
+      }
+      case 'attach': { // a file pasted into a worker's message box
+        const w = W(); if (!w) return;
+        try { const f = w.attach(r.name, r.data); this.emit({ type: 'attached', id: r.id, ref: r.ref, path: f, name: path.basename(f) }); }
+        catch (e) { this.emit({ type: 'attached', id: r.id, ref: r.ref, error: String(e.message || e) }); }
+        return;
+      }
       case 'restart': if (W()) { W().m.safeArgs = false; W().start(); } break; // a manual restart tries the full options again
       case 'setColor': if (W()) W().m.colorIndex = +r.color || 0; break;
       case 'moveWorker': { const w = W(); if (w) { w.m.x = r.x; w.m.y = r.y; if (typeof r.w === 'number') w.m.w = r.w; if (typeof r.h === 'number') w.m.h = r.h; } break; }
@@ -395,40 +737,51 @@ class Core {
         if (w) {
           // switching to a different agent CLI starts a fresh conversation in that tool
           if (r.agent && AGENTS[r.agent] && r.agent !== (w.m.agent || 'claude')) { w.m.agent = r.agent; w.m.agentStarted = false; w.m.sessionId = uid(); w.m.model = ''; w.m.effort = ''; w.m.introSig = ''; w.m.introEver = false; this.chatTurns.delete(w.m.id); this.settings.defaultAgent = r.agent; w.start(); break; }
-          if (r.auth && r.auth !== (w.m.auth || 'subscription')) { w.m.auth = r.auth; w.start(); break; } // switch subscription / API key: restart, same conversation
+          if (r.auth && r.auth !== (w.m.auth || 'subscription')) { w.m.auth = r.auth; w.start(); break; }
+          if (typeof r.autoMode === 'boolean') { if (r.autoMode !== !!w.m.autoMode) { w.m.autoMode = r.autoMode; w.start(); } break; } // auto mode: restart with the new permission flags, same conversation // switch subscription / API key: restart, same conversation
           const re = (r.model || '') !== w.m.model || (r.effort || '') !== w.m.effort, uc = !!r.ultracode !== w.m.ultracode;
           w.m.model = r.model || ''; w.m.effort = r.effort || ''; w.m.ultracode = !!r.ultracode;
           if (re) w.start(); else if (uc) w.queue.unshift({ kind: 'ultracode', text: '/ultracode ' + (w.m.ultracode ? 'on' : 'off') });
         }
         break;
       }
-      case 'choose': {
-        const w = W(), d = w && this.dialog(w.screenText(), false);
-        if (d) { const i = +r.index; (async () => { const dn = i - d.selectedIndex; for (let k = 0; k < Math.abs(dn); k++) { w.input(dn > 0 ? '\x1b[B' : '\x1b[A'); await new Promise((x) => setTimeout(x, 120)); } setTimeout(() => w.input('\r'), 150); })(); }
-        break;
+      case 'choose': if (W()) this.pick(W(), +r.index); break;
+      case 'sendNow': { // the user's queued message is waiting for the worker to look idle: type it in right now anyway
+        const w = W(), i = w ? w.queue.findIndex((q) => q.kind === 'user') : -1; if (i < 0 || !w.pty) break;
+        const q = w.queue.splice(i, 1)[0]; w.sendPrompt(q.text); this.hub.onSent(w, q); w.state = 'Busy'; this.addLog(`${w.m.name}: sent a queued message on request`); break;
       }
-      case 'link': if (r.from !== r.to && this.find(r.from) && this.find(r.to)) {
+      case 'link': if (r.from !== r.to && this.find(r.from) && this.find(r.to)) { // linked workers are colleagues: no direction, no hierarchy
         const ex = this.links.find((l) => (l.from === r.from && l.to === r.to) || (l.from === r.to && l.to === r.from));
-        let kind = r.kind === 'colleague' ? 'colleague' : 'slave';
-        if (r.auto) { // drag A -> B: B becomes A's slave; dragging back B -> A makes them colleagues
-          if (ex && (ex.kind === 'colleague' || ex.from === r.from)) break; // already linked this way: nothing to do
-          kind = ex ? 'colleague' : 'slave';
-        }
-        this.links = this.links.filter((l) => l !== ex); this.links.push({ id: uid(), from: r.from, to: r.to, kind });
+        if (!ex) this.links.push({ id: uid(), from: r.from, to: r.to, kind: 'colleague' });
       } break;
       case 'unlink': this.links = this.links.filter((l) => l.id !== r.id); break;
+      case 'setTermView': { // classic terminal view on demand (per worker, remembered)
+        const w = W(); if (!w) break; const on = !!r.on;
+        // the terminal view fits the agent's terminal to its box (often small); leaving it puts the agent back at its normal
+        // size, otherwise the agent kept a cramped, wrapped screen that menus and status were read from
+        if (on && !w.m.termView) w.m.chatSize = [w.m.cols, w.m.rows];
+        if (!on && w.m.termView) { const s = w.m.chatSize || [this.settings.defaultCols, this.settings.defaultRows]; w.resize(s[0], s[1]); delete w.m.chatSize; }
+        w.m.termView = on; if (on) w.snap(); break;
+      }
       case 'setView': if (W() && ['light', 'medium', 'full'].includes(r.view)) { W().m.view = r.view; this.save(); } break;
       case 'chatSend': this.assistant.send(r.text, this.boards.some((b) => b.id === r.board) ? r.board : this.activeBoard); break;
       case 'detail': this.detail = Math.min(3, Math.max(0, +r.level || 0)); break;
-      case 'boardSwitch': if (this.boards.some((b) => b.id === r.id)) this.activeBoard = r.id; break;
-      case 'boardCreate': { const b = { id: uid().slice(0, 8), name: r.name || 'Canvas ' + (this.boards.length + 1), x: 0, y: 0, z: 1 }; this.boards.push(b); this.activeBoard = b.id; break; }
+      case 'boardSwitch': { const b = this.boards.find((x) => x.id === r.id); if (b) { delete b.closed; this.activeBoard = r.id; } break; } // opening a closed canvas puts its tab back
+      case 'boardClose': { // closing a tab only hides it from the tab bar; the canvas stays in "All canvases"
+        const b = this.boards.find((x) => x.id === r.id), open = this.boards.filter((x) => !x.closed);
+        if (b && !b.closed && open.length > 1) { b.closed = true; if (this.activeBoard === r.id) this.activeBoard = (open[open.indexOf(b) + 1] || open[open.indexOf(b) - 1]).id; }
+        break;
+      }
+      case 'boardCreate': { const b = { id: uid().slice(0, 8), name: r.name || 'Canvas ' + (this.boards.length + 1), x: 0, y: 0, z: 1 }; this.boards.push(b); this.activeBoard = b.id; this.handoff.onBoardCreate(b.id); break; }
       case 'boardRename': { const b = this.boards.find((x) => x.id === r.id); if (b && String(r.name || '').trim()) b.name = r.name.trim(); break; }
       case 'boardView': { const b = this.boards.find((x) => x.id === r.id); if (b) { b.x = r.x; b.y = r.y; b.z = r.z; } break; }
       case 'boardDelete':
         if (this.boards.length > 1) {
           this.workers.filter((w) => w.m.boardId === r.id).forEach((w) => w.stop());
           this.workers = this.workers.filter((w) => w.m.boardId !== r.id); this.elements = this.elements.filter((e) => e.boardId !== r.id);
-          this.boards = this.boards.filter((b) => b.id !== r.id); if (this.activeBoard === r.id) this.activeBoard = this.boards[0].id;
+          this.boards = this.boards.filter((b) => b.id !== r.id); this.handoff.onBoardDelete(r.id); this.canvasSync.onBoardDelete(r.id);
+          if (!this.boards.some((b) => !b.closed)) delete this.boards[0].closed; // always keep one tab open
+          if (this.activeBoard === r.id) this.activeBoard = (this.boards.find((b) => !b.closed) || this.boards[0]).id;
         }
         break;
       case 'moveToBoard':
@@ -452,6 +805,6 @@ class Core {
     }
     this.save(); this.tick();
   }
-  shutdown() { this.save(); this.workers.forEach((w) => w.stop()); clearInterval(this.timer); }
+  shutdown() { this.save(); this.telemetry.shutdown(); try { this.handoff.shutdown(); } catch {} this.workers.forEach((w) => w.stop()); clearInterval(this.timer); }
 }
 module.exports = { Core, Worker };

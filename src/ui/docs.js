@@ -9,8 +9,17 @@ function hasFiles(e){var t=e.dataTransfer&&e.dataTransfer.types;if(!t)return fal
 function sendFiles(files,cx,cy){
   if(!files||!files.length)return;
   var w=window.AsterisToWorld?window.AsterisToWorld(cx,cy):{x:0,y:0};
-  var msg={type:'dropFiles',x:Math.round(w.x),y:Math.round(w.y),board:window.AsterisBoard?window.AsterisBoard():'main'};
-  try{window.chrome.webview.postMessageWithAdditionalObjects(msg,files);}catch(e){}
+  var msg={type:'dropFiles',x:Math.round(w.x),y:Math.round(w.y),board:window.AsterisBoard?window.AsterisBoard():'main',files:[]};
+  // files from disk travel as their path (the backend copies them); pasted screenshots / browser images have none, so send their bytes
+  var list=[].slice.call(files,0,20),left=list.length,br=window.chrome&&window.chrome.webview;
+  function done(){if(--left===0)post(msg);}
+  list.forEach(function(f){
+    var p=br&&br.pathFor?br.pathFor(f):'',d={name:f.name||'pasted',mime:f.type||'',size:f.size||0};msg.files.push(d);
+    if(p){d.path=p;done();return;}
+    if(!d.name||d.name==='image.png')d.name='pasted-'+new Date().toISOString().slice(0,19).replace(/[T:]/g,'-')+'.'+(((f.type||'').split('/')[1]||'png').replace(/\W.*/,''));
+    if(f.size>200*1024*1024){d.data='';done();return;}
+    var rd=new FileReader();rd.onload=function(){var s=String(rd.result||''),i=s.indexOf(',');d.data=i>=0?s.slice(i+1):'';done();};rd.onerror=done;rd.readAsDataURL(f);
+  });
 }
 
 function init(){
@@ -126,11 +135,12 @@ function paint(c,el){
   var root=mk('div','cv-file-root'),mount=mk('div','doc-mount');
   buildView(c,el,mount);
   var foot=mk('div','doc-foot'),nm=mk('span','doc-name',cf.name||el.title||''),sz=mk('span','doc-size',hsize(cf.size)),
-      ob=mk('button',null,'Open'),rb=mk('button',null,'Reveal');
+      ob=mk('button',null,'Open'),rb=mk('button',null,'Reveal'),ib=mk('button',null,'Use as instructions');
   nm.title=cf.originalPath||cf.name||'';
   ob.onclick=function(){post({type:'openFile',id:el.id});};
   rb.onclick=function(){post({type:'revealFile',id:el.id});};
-  foot.append(nm,sz,ob,rb);
+  ib.title='Make an instructions card from this file, then connect it to workers or groups';ib.onclick=function(){if(window.AsterisInstruct)AsterisInstruct.fromFile(el);};
+  foot.append(nm,sz,ob,rb);if(/^(text|markdown)$/.test(cf.view))foot.appendChild(ib);
   root.append(mount,foot);body.appendChild(root);
 }
 window.AsterisDocs={paint:paint};

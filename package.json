@@ -1,6 +1,6 @@
 {
   "name": "asterris-desktop",
-  "version": "0.2.2",
+  "version": "0.2.6",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
@@ -8,7 +8,10 @@
     "dist:mac": "electron-builder --mac --publish never"
   },
   "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-serialize": "^0.13.0",
     "@xterm/headless": "^5.5.0",
+    "@xterm/xterm": "^5.5.0",
     "electron-updater": "^6.3.9",
     "node-pty": "^1.1.0"
   },

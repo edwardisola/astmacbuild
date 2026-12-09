@@ -17,6 +17,8 @@ const safeModel = (m) => (/^[\w.\[\]:\/~@+-]+$/.test(m || '') ? m : '');
 const H = (...p) => path.join(home, ...p);
 const join = (a) => a.filter(Boolean).join(' ');
 const withModel = (m, flag) => (safeModel(m.model) ? `${flag || '--model'} ${m.model}` : '');
+// the folders connected to the worker on the canvas, as repeated "--add-dir <path>" style flags (ro: include read-only ones too)
+const dirs = (ctx, flag, ro) => [].concat(ctx.rw || [], ro ? ctx.ro || [] : []).map((d) => flag + ' ' + q(d)).join(' ');
 
 // Screen patterns shared by most terminal agents (each agent can override). Matched against the bottom of the screen.
 const P = {
@@ -30,10 +32,13 @@ const P = {
 function def(id, o) {
   return Object.assign({
     id, cmd: id, alt: [], altMatch: null, platforms: null, popular: false, blurb: '', docs: '', install: {}, signIn: 'It asks you to sign in the first time a worker starts.',
-    models: [['', 'default']], efforts: false, transcript: false, sessionIdUpFront: false, hasSession: null, findSession: null,
+    models: [['', 'default']], efforts: false, autoMode: false, transcript: false, sessionIdUpFront: false, hasSession: null, findSession: null,
     auths: [['subscription', 'Own sign-in', '']], authFiles: () => [], authEnv: [], authCmd: null,
     busy: P.busy, needs: P.needs, idle: P.idle, needsFirst: false, argError: P.argError, versionArg: '--version',
     args: () => '', headless: null, launchEnv: null, outdated: null, outdatedNote: '',
+    // how folder access is enforced: 'sandbox' = the OS blocks writes outside its folders; 'rules' = the agent's own permission
+    // rules keep it to its folders and it asks before anything else; 'none' = Asterris can only tell it which folders to use
+    confine: 'none',
   }, o);
 }
 const textOut = (out) => D.stripAnsi(out).trim();
@@ -47,14 +52,15 @@ const AGENTS = {
     install: { win: 'irm https://claude.ai/install.ps1 | iex', mac: 'curl -fsSL https://claude.ai/install.sh | bash', npm: '@anthropic-ai/claude-code' },
     signIn: 'Log in with your Claude subscription the first time a worker starts, or pick an Anthropic API key in its sign-in menu.',
     models: [['', 'default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['opusplan', 'Opus plan']],
-    efforts: true, transcript: true, sessionIdUpFront: true,
+    efforts: true, autoMode: true, transcript: true, sessionIdUpFront: true, confine: 'rules',
     // credentials: ~/.claude/.credentials.json on Windows/Linux, the Keychain on macOS (then ~/.claude.json records the account)
     authFiles: () => { const dir = process.env.CLAUDE_CONFIG_DIR || H('.claude'); return [path.join(dir, '.credentials.json'), { p: process.env.CLAUDE_CONFIG_DIR ? path.join(dir, '.claude.json') : H('.claude.json'), has: '"oauthAccount"' }]; },
     authEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'],
     hasSession: (m, core) => core.sessionExists(m.sessionId),
     // Claude can be given a session id up front, so a worker always resumes its own conversation.
     args(m, ctx) {
-      let a = (ctx.resumed ? '--resume ' : '--session-id ') + m.sessionId + ' --add-dir ' + q(ctx.busDir);
+      // edits inside its own folders need no approval; anything outside them still asks; read-only folders are denied edits (policy file)
+      let a = (ctx.resumed ? '--resume ' : '--session-id ') + m.sessionId + ' --add-dir ' + q(ctx.busDir) + ' ' + join([dirs(ctx, '--add-dir', true), '--permission-mode ' + (ctx.auto && !ctx.safe ? 'auto' : 'acceptEdits'), ctx.policy ? '--settings ' + q(ctx.policy) : '']);
       if (safeModel(m.model)) a += ' --model ' + m.model;
       if (/^[a-z]+$/.test(m.effort || '')) a += ' --effort ' + m.effort;
       return a;
@@ -76,12 +82,12 @@ const AGENTS = {
     install: { win: 'irm https://chatgpt.com/codex/install.ps1 | iex', mac: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh', npm: '@openai/codex' },
     signIn: 'Choose “Sign in with ChatGPT” the first time a worker starts, or pick an OpenAI API key in its sign-in menu.',
     models: [['', 'default'], ['gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.2-astra', 'gpt-6.2-astra'], ['gpt-6.1-sol', 'gpt-6.1-sol'], ['gpt-6.1-terra', 'gpt-6.1-terra'], ['gpt-6-astra', 'gpt-6-astra'], ['gpt-6-luna', 'gpt-6-luna']],
-    authFiles: () => [path.join(process.env.CODEX_HOME || H('.codex'), 'auth.json')], authEnv: ['OPENAI_API_KEY'],
+    authFiles: () => [path.join(process.env.CODEX_HOME || H('.codex'), 'auth.json')], authEnv: ['OPENAI_API_KEY'], confine: 'sandbox', autoMode: true,
     // Codex can't take a session id up front. After the first run Asterris finds this worker's own conversation in
     // Codex's session files (so two Codex workers in one folder keep separate conversations); otherwise --last.
     findSession: (m, claimed, ctx) => codexFindSession(m, claimed, m.auth === 'api' ? codexApiHome(ctx.home) : process.env.CODEX_HOME || H('.codex')),
     args(m, ctx) {
-      const a = join([withModel(m), '--ask-for-approval on-request --sandbox workspace-write', ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), '--cd ' + q(ctx.cwd)]);
+      const a = join([withModel(m), '--ask-for-approval ' + (ctx.auto ? 'never' : 'on-request') + ' --sandbox workspace-write', ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-dir'), '--cd ' + q(ctx.cwd)]);
       if (!ctx.resumed) return a;
       return a + (m.agentSessionId && !ctx.safe ? ' resume ' + m.agentSessionId : ' resume --last');
     },
@@ -104,14 +110,14 @@ const AGENTS = {
     install: { win: 'irm https://antigravity.google/cli/install.ps1 | iex', mac: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' },
     signIn: 'Sign in with your Google account in the browser the first time a worker starts. (Its login is kept in the system keychain.)',
     models: [['', 'default'], ['gemini-4-neon', 'Gemini 4 Neon'], ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'], ['gemini-4-argon', 'Gemini 4 Argon'], ['gemini-4-carbon', 'Gemini 4 Carbon'], ['gemini-3.8-flash', 'Gemini 3.8 Flash'], ['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5']],
-    args: (m, ctx) => join([withModel(m), ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), ctx.resumed ? '-c' : '']),
+    args: (m, ctx) => join([withModel(m), ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-dir', true), ctx.resumed ? '-c' : '']), confine: 'rules',
     busy: /esc to cancel|Thinking\.\.\. ?\d|Running command\.\.\./i,
     needs: /Run this command\?|Accept this file edit\?|Allow creation of this file\?|Allow access to this URL\?|Allow calling this tool\?|\(y\/n\)/i,
     idle: /\? for shortcuts|shift\+tab to cycle/i,
     headless: { promptArg: true, args: (o) => ['-p', o.prompt, '--output-format', 'json', ...(o.model ? ['--model', o.model] : [])], parse: jsonField('response') },
   }),
   gemini: def('gemini', {
-    label: 'Gemini CLI', vendor: 'Google', popular: true, docs: 'https://geminicli.com/docs/',
+    confine: 'rules', autoMode: true, label: 'Gemini CLI', vendor: 'Google', popular: true, docs: 'https://geminicli.com/docs/',
     blurb: 'Google’s open-source agent, now for Gemini API keys, Vertex AI and Code Assist Standard/Enterprise.',
     install: { npm: '@google/gemini-cli', mac: 'brew install gemini-cli', macNeeds: 'brew' },
     signIn: 'Use a Gemini API key or Vertex AI. (Since June 2026 personal Google accounts and AI Pro / Ultra use Antigravity CLI instead.)',
@@ -126,7 +132,7 @@ const AGENTS = {
       return false;
     },
     args(m, ctx) {
-      const a = [withModel(m), '--approval-mode default', '--include-directories ' + q(ctx.busDir)];
+      const a = [withModel(m), '--approval-mode ' + (ctx.auto ? 'yolo' : 'default'), '--include-directories ' + q(ctx.busDir), dirs(ctx, '--include-directories', true)];
       if (ctx.safe) { if (ctx.resumed) a.push('--resume latest'); } // older versions: no --session-id / --skip-trust
       else { if (ctx.autoTrust) a.push('--skip-trust'); a.push((ctx.resumed ? '--resume ' : '--session-id ') + m.sessionId); }
       return join(a);
@@ -143,7 +149,7 @@ const AGENTS = {
 
   // ---------------- GitHub / Microsoft ----------------
   copilot: def('copilot', {
-    label: 'GitHub Copilot CLI', vendor: 'GitHub', popular: true, docs: 'https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli',
+    confine: 'rules', label: 'GitHub Copilot CLI', vendor: 'GitHub', popular: true, docs: 'https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli',
     blurb: 'GitHub’s coding agent. Copilot plan; Claude, GPT and Gemini models.',
     install: { win: 'winget install --id GitHub.Copilot -e --accept-source-agreements --accept-package-agreements', winNeeds: 'winget', mac: 'curl -fsSL https://gh.io/copilot-install | bash', npm: '@github/copilot' },
     signIn: 'Type /login in a worker (or run “copilot login”) to sign in with GitHub.',
@@ -153,7 +159,7 @@ const AGENTS = {
     hasSession: (m) => exists(path.join(process.env.COPILOT_HOME || H('.copilot'), 'session-state', String(m.sessionId || 'x'))),
     args(m, ctx) {
       if (ctx.safe) return join([withModel(m), ctx.resumed ? '--continue' : '']);
-      return join([withModel(m), '--add-dir ' + q(ctx.busDir), ctx.resumed ? '--resume=' + m.sessionId : '--session-id ' + m.sessionId]);
+      return join([withModel(m), '--add-dir ' + q(ctx.busDir), dirs(ctx, '--add-dir', true), ctx.resumed ? '--resume=' + m.sessionId : '--session-id ' + m.sessionId]);
     },
     needsFirst: true, // "Esc to cancel" shows both while working and in approval menus
     busy: /\(Esc to cancel\)|Esc to cancel\)/i,
@@ -179,7 +185,7 @@ const AGENTS = {
 
   // ---------------- xAI ----------------
   grok: def('grok', {
-    label: 'Grok Build', vendor: 'xAI', docs: 'https://docs.x.ai/build/overview',
+    confine: 'rules', label: 'Grok Build', vendor: 'xAI', docs: 'https://docs.x.ai/build/overview',
     blurb: 'xAI’s open-source coding agent. SuperGrok / X account or xAI API key.',
     install: { win: 'irm https://x.ai/cli/install.ps1 | iex', mac: 'curl -fsSL https://x.ai/cli/install.sh | bash' },
     signIn: 'Run “grok login” or sign in when a worker first starts (or set XAI_API_KEY).',
@@ -231,7 +237,7 @@ const AGENTS = {
     install: { npm: '@augmentcode/auggie' },
     signIn: 'Run “auggie auth login” once (a worker shows the sign-in the first time it starts).',
     authFiles: () => [path.join(process.env.AUGMENT_CACHE_DIR || H('.augment'), 'session.json')], authEnv: ['AUGMENT_SESSION_AUTH'],
-    args: (m, ctx) => join([withModel(m), ctx.safe ? '' : '--add-workspace ' + q(ctx.busDir), ctx.resumed ? '--continue' : '']),
+    args: (m, ctx) => join([withModel(m), ctx.safe ? '' : '--add-workspace ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-workspace', true), ctx.resumed ? '--continue' : '']),
     busy: /escape to interrupt|Working\.\.\./i,
     needs: /requires approval|\bAllow\?/i,
     headless: { args: (o) => ['-p', '--no-tools', '--no-session', ...(o.model ? ['--model', o.model] : [])], safeArgs: (o) => ['-p', ...(o.model ? ['--model', o.model] : [])], parse: textOut },
@@ -558,7 +564,7 @@ async function scan(settings) {
     const inst = installFor(a, tools);
     return { id: a.id, label: a.label, vendor: a.vendor, blurb: a.blurb, docs: a.docs, popular: a.popular, supported: ok, installed: !!full, path: full, version: v,
       note: full && a.outdated && a.outdated(v) ? a.outdatedNote : '',
-      signedIn: si, install: inst.cmd, installNote: inst.note || '', signIn: a.signIn, models: a.models, efforts: a.efforts, chat: a.transcript,
+      signedIn: si, install: inst.cmd, installNote: inst.note || '', signIn: a.signIn, models: a.models, efforts: a.efforts, autoMode: !!a.autoMode, chat: a.transcript,
       command, cmd: a.cmd, auths: a.auths, headless: !!a.headless };
   }));
   return { at: Date.now(), platform: process.platform, tools, agents: rows };

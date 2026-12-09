@@ -20,7 +20,9 @@
       if (drag) {
         var p = pos[drag.id]; p.x = Math.round(drag.x + (e.clientX - drag.mx) / z); p.y = Math.round(drag.y + (e.clientY - drag.my) / z);
         place(drag.id); drawLinks();
-      } else if (conn) { conn.cx = e.clientX; conn.cy = e.clientY; drawLinks(); }
+      } else if (conn) {
+        conn.cx = e.clientX; conn.cy = e.clientY; drawLinks();
+      }
     });
     window.addEventListener('mouseup', function (e) {
       document.body.classList.remove('linking'); document.body.classList.remove('cv-dragging');
@@ -29,15 +31,21 @@
         var t = document.elementFromPoint(e.clientX, e.clientY), n = t && t.closest && t.closest('.nd'), cd = t && t.closest && t.closest('.cv-card');
         var from = conn.id, kind = conn.kind; conn = null;
         var kOf = function (id) { var x = lastS && (lastS.elements || []).filter(function (q) { return q.id === id; })[0]; return x ? x.kind : ''; };
-        var multi = function (id) { var k = kOf(id); return k === 'activity' || k === 'github' || k === 'diff'; };
-        if (kind === 'e' && multi(from)) { if (n) toggleTarget(from, n.dataset.id); else if (cd && cd.dataset.id !== from && kOf(cd.dataset.id) === 'group') toggleTarget(from, cd.dataset.id); }
-        else if (kind === 'e' && kOf(from) === 'group') { if (cd && multi(cd.dataset.id)) toggleTarget(cd.dataset.id, from); }
+        var multi = function (id) { var k = kOf(id); return k === 'activity' || k === 'github' || k === 'diff' || k === 'folder' || k === 'instruct'; };
+        // GitHub / code-changes (diff) cards connect to folder nodes only
+        var folderOnly = function (id) { var k = kOf(id); return k === 'github' || k === 'diff' || k === 'code'; };
+        var foTip = function (id) { if (window.AsterisToast) AsterisToast((kOf(id) === 'github' ? 'GitHub cards' : kOf(id) === 'code' ? 'Code windows' : 'Code changes cards') + ' connect to folder nodes only'); };
+        if (kind === 'e' && folderOnly(from)) { if (cd && cd.dataset.id !== from && kOf(cd.dataset.id) === 'folder') toggleTarget(from, cd.dataset.id); else if (n || (cd && cd.dataset.id !== from)) foTip(from); }
+        else if (kind === 'e' && kOf(from) === 'folder' && cd && folderOnly(cd.dataset.id)) toggleTarget(cd.dataset.id, from);
+        else if (kind === 'e' && multi(from)) { if (n) toggleTarget(from, n.dataset.id); else if (cd && cd.dataset.id !== from && kOf(cd.dataset.id) === 'group') toggleTarget(from, cd.dataset.id); }
+        else if (kind === 'e' && kOf(from) === 'group') { if (cd && folderOnly(cd.dataset.id)) foTip(cd.dataset.id); else if (cd && multi(cd.dataset.id)) toggleTarget(cd.dataset.id, from); }
         else if (kind === 'e') { if (n) bind(from, n.dataset.id); }
+        else if (cd && folderOnly(cd.dataset.id)) foTip(cd.dataset.id);
         else if (cd && multi(cd.dataset.id)) toggleTarget(cd.dataset.id, from);
         else if (cd && kOf(cd.dataset.id) === 'group') { /* workers join a group by being dragged inside it */ }
         else if (cd) bind(cd.dataset.id, from);
         else if (n && n.dataset.id !== from) {
-          post_({ type: 'link', from: from, to: n.dataset.id, auto: true }); // A -> B: B is A's slave; drag back B -> A to make them colleagues
+          post_({ type: 'link', from: from, to: n.dataset.id }); // linked workers are colleagues
         }
         drawLinks();
       }
@@ -72,7 +80,41 @@
     window.addEventListener('mousedown', function (e) {
       var h = e.target.closest && e.target.closest('.nd,.cv-card');
       if (h && e.button === 0 && view.contains(h) && !(menu && menu.contains(e.target))) { var k = (h.classList.contains('nd') ? 'w:' : 'e:') + h.dataset.id; if (e.shiftKey) { if (sel[k]) delete sel[k]; else sel[k] = 1; } else if (!sel[k]) { sel = {}; sel[k] = 1; } paintSel(); }
-    });
+    }, true); // capture: a card's header drag handler stops the click, which used to leave the card unselected
+    // ---- Ctrl+C / Ctrl+V on figures: paste a linked copy (its own card showing the original's live data; the original and its
+    // connections are untouched, and deleting the copy never deletes the original) ----
+    var clip = null, mouseAt = null, LINKABLE = { figure: 1, chart: 1 };
+    window.addEventListener('mousemove', function (e) { mouseAt = { x: e.clientX, y: e.clientY }; }, true);
+    window.addEventListener('keydown', function (e) {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || (e.key !== 'c' && e.key !== 'C')) return;
+      var tg = e.target; if (tg && (/^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName) || tg.isContentEditable || (tg.closest && tg.closest('.nd-term')))) return;
+      if (String(window.getSelection ? window.getSelection() : '').trim() || view.offsetParent === null) return; // copying selected text: leave it alone
+      var els = (lastS && lastS.elements) || [], picked = Object.keys(sel).filter(function (k) { return k[0] === 'e'; }).map(function (k) { return els.filter(function (x) { return x.id === k.slice(2); })[0]; }).filter(function (x) { return x && LINKABLE[x.kind]; });
+      if (!picked.length) return;
+      e.preventDefault();
+      var marker = 'Asterris figure' + (picked.length > 1 ? 's' : '') + ': ' + picked.map(function (x) { return x.title || 'Figure'; }).join(', ') + ' (paste on the canvas for a linked copy)';
+      clip = { marker: marker, items: JSON.parse(JSON.stringify(picked)) };
+      post_({ type: 'clipboardWrite', text: marker });
+      if (window.AsterisToast) AsterisToast('Copied ' + (picked.length > 1 ? picked.length + ' figures' : '“' + (picked[0].title || 'Figure') + '”') + ' — Ctrl+V pastes a linked copy');
+    }, true);
+    window.addEventListener('paste', function (e) {
+      if (!clip || view.offsetParent === null) return;
+      var tg = e.target; if (tg && (/^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName) || tg.isContentEditable)) return;
+      var txt = e.clipboardData ? e.clipboardData.getData('text/plain') : ''; if (txt !== clip.marker) return; // something else was copied since
+      e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation();
+      var items = clip.items, x0 = Math.min.apply(null, items.map(function (x) { return x.x; })), y0 = Math.min.apply(null, items.map(function (x) { return x.y; }));
+      var vr = view.getBoundingClientRect(), m = mouseAt && mouseAt.x >= vr.left && mouseAt.x <= vr.right && mouseAt.y >= vr.top && mouseAt.y <= vr.bottom ? AsterisToWorld(mouseAt.x, mouseAt.y) : null;
+      var dx = m ? Math.round(m.x - x0) : 40, dy = m ? Math.round(m.y - y0) : 40, board = window.AsterisBoard ? AsterisBoard() : 'main'; sel = {};
+      items.forEach(function (o) {
+        var cur = ((lastS && lastS.elements) || []).filter(function (x) { return x.id === o.id; })[0] || o, cfg = Object.assign({}, cur.config || {});
+        delete cfg.targets; delete cfg.frozen; cfg.linkOf = cfg.linkOf || cur.id; // a copy of a copy follows the same original
+        var id = (window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/-/g, '');
+        var title = String(cur.title || 'Figure').replace(/ \(linked\)$/, '') + ' (linked)';
+        post_({ type: 'elementUpsert', element: { id: id, kind: cur.kind, boardId: board, title: title, x: cur.x + dx, y: cur.y + dy, w: cur.w, h: cur.h, workerId: null, config: cfg, data: cur.data == null ? null : JSON.parse(JSON.stringify(cur.data)) } });
+        sel['e:' + id] = 1;
+      });
+      setTimeout(paintSel, 600);
+    }, true);
     window.addEventListener('mousedown', function (e) { if (!e.shiftKey && !(menu && menu.contains(e.target)) && !(e.target.closest && e.target.closest('.nd,.cv-card')) && view.contains(e.target) && e.button === 0) { sel = {}; paintSel(); } });
     view.addEventListener('contextmenu', function (e) {
       e.preventDefault(); closeMenu();
@@ -127,16 +169,13 @@
     m.appendChild(row);
     function item(label, fn) { var b = mk('div', 'nd-mi', label); b.onclick = function () { closeMenu(); fn(); }; m.appendChild(b); }
     if (ws.length > 1) {
-      item('⇄ Link workers as colleagues', function () { for (var i = 1; i < ws.length; i++) post_({ type: 'link', from: ws[0], to: ws[i], kind: 'colleague' }); });
-      item('⇉ First as master of the rest', function () { for (var i = 1; i < ws.length; i++) post_({ type: 'link', from: ws[0], to: ws[i], kind: 'slave' }); });
+      item('⇄ Link these workers', function () { for (var i = 0; i < ws.length; i++) for (var j = i + 1; j < ws.length; j++) post_({ type: 'link', from: ws[i], to: ws[j] }); });
     }
     ((lastS && lastS.boards) || []).filter(function (b) { return b.id !== lastS.activeBoard; }).forEach(function (b) {
       item('↦ Move to board: ' + b.name, function () { post_({ type: 'moveToBoard', ids: keys, board: b.id }); sel = {}; paintSel(); });
-      delSel(); return;
-      ws.forEach(function (id) { post_({ type: 'closeWorker', id: id }); });
-      es.forEach(function (id) { post_({ type: 'elementDelete', id: id }); });
-      sel = {};
     });
+    // deleting only ever happens when this item is clicked (it used to run while the menu was being built)
+    item('✕ Delete ' + (keys.length > 1 ? keys.length + ' selected' : ws.length ? 'worker' : 'card'), function () { delSel(); });
     item('Clear selection', function () { sel = {}; paintSel(); });
     menu = m; document.body.appendChild(m);
   }
@@ -156,29 +195,99 @@
     });
     return o;
   }
+  // ---- pasting into a worker's message box ----
+  // Text from web pages / Word / PDFs / terminals: plain text only, normalised line breaks and spaces, no escape codes.
+  var CC = String.fromCharCode, RX_ZW = new RegExp('[' + CC(0x200b, 0x2060, 0xfeff) + ']', 'g'), RX_NB = new RegExp('[' + CC(0xa0, 0x2007, 0x202f) + ']', 'g'),
+    RX_LB = new RegExp('\\r\\n?|[' + CC(0x2028, 0x2029, 0x85, 0x0b, 0x0c) + ']', 'g'), RX_ESC = new RegExp(CC(27) + '(\\[[0-?]*[ -/]*[@-~]|\\][^' + CC(7, 27) + ']*(' + CC(7) + '|' + CC(27) + '\\\\)?)', 'g'),
+    RX_CTL = new RegExp('[' + CC(0) + '-' + CC(8) + CC(14) + '-' + CC(31) + CC(127) + ']', 'g');
+  function cleanText(t) { return String(t || '').replace(RX_ESC, '').replace(RX_LB, '\n').replace(RX_NB, ' ').replace(RX_ZW, '').replace(RX_CTL, '').replace(/[ \t]+$/gm, ''); }
+  // what a sent message is compared by (the transcript may wrap pastes in <pasted_content> and carries Asterris' appended notes)
+  function msgKey(s) { return cleanText(String(s || '').replace(/<\/?pasted_content[^>]*>/g, '')).split('\n\n[Asterris]')[0].replace(/\s+/g, ' ').trim(); }
+  function insertText(ta, t) {
+    ta.focus(); var ok = false; try { ok = document.execCommand('insertText', false, t); } catch (e) { } // keeps Ctrl+Z working
+    if (!ok) { var s = ta.selectionStart, e2 = ta.selectionEnd; ta.setRangeText(t, s, e2, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); }
+  }
+  // Images and documents: uploaded into the worker's bus folder (all agents can read it) and named in the message on send.
+  var ATT_MAX = 30 * 1024 * 1024;
+  function attachFile(nd, f) {
+    if (!f) return; if (f.size > ATT_MAX) { if (window.AsterisToast) AsterisToast(f.name + ' is over 30 MB'); return; }
+    var ref = 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), isImg = /^image\//.test(f.type);
+    var name = f.name && f.name !== 'image.png' ? f.name : (isImg ? 'pasted-image.' + ((f.type.split('/')[1] || 'png').replace(/\W.*/, '')) : 'pasted-file');
+    var a = { ref: ref, name: name, path: '', chip: mk('span', 'nd-chip up') }, x = mk('button', null, '×');
+    a.chip.title = name; a.chip.append(mk('span', 'nd-chip-ic', isImg ? '\u{1F5BC}' : '\u{1F4C4}'), mk('span', 'nd-chip-nm', name), x);
+    if (isImg) { var u = URL.createObjectURL(f), im = mk('img'); im.src = u; im.onload = function () { URL.revokeObjectURL(u); }; a.chip.replaceChild(im, a.chip.firstChild); }
+    x.title = 'Remove'; x.onmousedown = function (e) { e.stopPropagation(); };
+    x.onclick = function () { nd.att = nd.att.filter(function (y) { return y !== a; }); a.chip.remove(); paintAtt(nd); };
+    (nd.att = nd.att || []).push(a); nd.attRow.appendChild(a.chip); paintAtt(nd);
+    var rd = new FileReader();
+    rd.onload = function () { var s = String(rd.result || ''), i = s.indexOf(','); post_({ type: 'attach', id: nd.id, ref: ref, name: name, data: i >= 0 ? s.slice(i + 1) : '' }); };
+    rd.onerror = function () { a.err = true; a.chip.classList.add('bad'); a.chip.title = 'Could not read ' + name; };
+    rd.readAsDataURL(f);
+  }
+  function paintAtt(nd) { nd.attRow.style.display = nd.att && nd.att.length ? '' : 'none'; }
+  function onPaste(nd, e) {
+    var cd = e.clipboardData; if (!cd) return;
+    var txt = cd.getData('text/plain'), files = [].slice.call(cd.files || []);
+    // Office / browsers put a picture of the selection on the clipboard next to the text: text wins when there is any
+    if (files.length && !(txt && txt.trim())) { e.preventDefault(); files.forEach(function (f) { attachFile(nd, f); }); return; }
+    if (!txt) { var h = cd.getData('text/html'); if (h) { try { txt = new DOMParser().parseFromString(h, 'text/html').body.textContent; } catch (x) { } } }
+    if (!txt) return;
+    e.preventDefault(); insertText(nd.ta, cleanText(txt));
+  }
+  // ---- conversation history: the state carries a worker's latest turns (numbered by i); every turn seen is kept here, and older
+  // ones are fetched from the backend as the chat is scrolled to the top, so it scrolls back to the start of the conversation ----
+  function cacheChat(n, w) {
+    var ch = w.chat || [], sid = (w.sessionId || '') + '|' + (w.agent || 'claude');
+    if (!n.hist || n.hist.sid !== sid) n.hist = { sid: sid, list: [], from: 0 };
+    var h = n.hist; h.from = Math.max(h.from, w.chatFrom || 0); // the oldest turn the backend still has (or where a fetch found the start)
+    if (!ch.length || ch[0].i == null) { if (ch.length || !h.list.length) h.list = ch.slice(); return; }
+    var L = h.list, lo = L.length ? L[0].i : 0, hi = L.length ? L[L.length - 1].i : -1;
+    if (!L.length || ch[0].i > hi + 1 || ch[ch.length - 1].i < lo) { h.list = ch.slice(); return; } // nothing to join onto
+    var cut = Math.max(0, ch[0].i - lo);
+    if (cut < L.length && L[cut].text !== ch[0].text) { h.list = ch.slice(); return; } // the transcript was rewritten: start over
+    h.list = L.slice(0, cut).concat(ch);
+  }
+  function moreChat(n) { var h = n.hist; return !!(h && h.list.length && h.list[0].i != null && h.list[0].i > h.from); }
+  function loadOlder(n) {
+    var h = n.hist; if (!moreChat(n) || h.loading > Date.now()) return;
+    h.loading = Date.now() + 4000; post_({ type: 'chatOlder', id: n.id, before: h.list[0].i, n: 150 });
+    if (n.w) renderChat(n, n.w);
+  }
   function entriesOf(n, w) {
-    var out = [], run = null, chat = w.chat || [];
+    var out = [], run = null, chat = (n.hist && n.hist.list) || w.chat || [];
+    if (chat.length && chat[0].i != null) out.push({ k: 'top', text: moreChat(n) ? (n.hist.loading > Date.now() ? 'Loading earlier messages…' : '↑ Earlier messages') : 'Start of the conversation' });
     chat.forEach(function (m) {
       if (m.role === 'tool') { if (!run) { run = { k: 'tools', items: [] }; out.push(run); } run.items.push(String(m.text || '')); }
       else { run = null; out.push({ k: m.role === 'user' ? 'user' : 'asst', text: String(m.text || '') }); }
     });
     var pend = n.pending = (n.pending || []).filter(function (p) {
-      var cnt = chat.filter(function (m) { return m.role === 'user' && String(m.text).trim() === p.text; }).length;
-      return cnt <= p.base && Date.now() - p.t < 90000;
+      var cnt = chat.filter(function (m) { return m.role === 'user' && msgKey(m.text) === msgKey(p.text); }).length;
+      return cnt <= p.base && (Date.now() - p.t < 90000 || w.queue > 0); // kept while it is still queued, however long that takes
     });
-    pend.forEach(function (p) { out.push({ k: 'user', text: p.text, sending: true }); });
+    // still queued a few seconds on: say what it's waiting for, and offer to send it right away
+    var st = String(w.state || '').toLowerCase(), why = st === 'needsinput' ? 'the worker is waiting on a question' : st === 'busy' ? 'the worker is busy' : 'the worker isn’t ready (' + st + ')';
+    pend.forEach(function (p) { out.push({ k: 'user', text: p.text, sending: true, to: p.to, delivered: p.delivered, stuck: w.queue > 0 && Date.now() - p.t > 4000 && st !== 'idle' ? why : '' }); });
     if (String(w.state).toLowerCase() === 'busy') out.push({ k: 'think' });
     return out;
   }
-  function entryEl(e) {
+  function entryEl(e, n) {
     var d;
-    if (e.k === 'user' && /^\s*(<pasted_content[^>]*>\s*)?\[Asterris[ \]]/.test(e.text)) { d = mk('div', 'nc-auto', '\u2699 ' + autoNote(e.text)); d.title = e.text.slice(0, 1500); }
+    if (e.k === 'top') { d = mk('div', 'nc-top', e.text); if (/Earlier/.test(e.text) && n) { d.classList.add('more'); d.onclick = function () { loadOlder(n); }; } return d; }
+    var tm = e.k === 'user' && /^\s*(?:<pasted_content[^>]*>\s*)?\[Asterris \u00b7 ([^\]]+)\]/.exec(e.text);
+    if (tm) { d = mk('div', 'nc-task'); d.appendChild(mk('i', 'nd-spin still')); d.appendChild(mk('span', null, tm[1])); d.title = e.text.slice(0, 1500); } // a setup moment kept in the history
+    else if (e.k === 'user' && /^\s*(<pasted_content[^>]*>\s*)?\[Asterris[ \]]/.test(e.text)) { d = mk('div', 'nc-auto', '\u2699 ' + autoNote(e.text)); d.title = e.text.slice(0, 1500); }
     else if (e.k === 'user') {
       d = mk('div', 'nc-msg nc-user');
-      var mcut = e.text.indexOf('\n\n[Asterris] Workers mentioned:'); if (mcut >= 0) e = { k: e.k, text: e.text.slice(0, mcut), sending: e.sending };
+      var am = /\n\n\[Asterris\] Attached files[^\n]*\n((?:- [^\n]+\n?)+)/.exec(e.text), atts = am ? am[1].trim().split('\n').map(function (l) { return l.slice(2).split(/[\\/]/).pop().replace(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-/, ''); }) : [];
+      var mcut = e.text.indexOf('\n\n[Asterris]'); if (mcut >= 0) e = { k: e.k, text: e.text.slice(0, mcut), sending: e.sending, stuck: e.stuck, to: e.to, delivered: e.delivered };
       var cut = e.text.indexOf('[Canvas elements referenced above]'), shown = cut >= 0 ? e.text.slice(0, cut).trim() : e.text;
       d.innerHTML = md(shown).replace(/(@(?:&quot;.+?&quot;|"[^"<]+"|[\w\-.]+))/g, '<span class="mn-done">$1</span>');
-      if (cut >= 0) { var refs = mk('div', 'nc-refs'), rx = /^- @(.+?): canvas (\w+)/gm, mm; while ((mm = rx.exec(e.text.slice(cut)))) refs.appendChild(mk('span', 'nc-ref', '\u29C9 ' + mm[1] + ' (' + mm[2] + ')')); if (refs.children.length) d.appendChild(refs); } if (e.sending) d.appendChild(mk('div', 'nc-sending', 'sending\u2026')); }
+      if (atts.length) { var ar = mk('div', 'nc-refs'); atts.forEach(function (a) { ar.appendChild(mk('span', 'nc-ref', '\u{1F4CE} ' + a)); }); d.appendChild(ar); }
+      if (cut >= 0) { var refs = mk('div', 'nc-refs'), rx = /^- @(.+?): canvas (\w+)/gm, mm; while ((mm = rx.exec(e.text.slice(cut)))) refs.appendChild(mk('span', 'nc-ref', '\u29C9 ' + mm[1] + ' (' + mm[2] + ')')); if (refs.children.length) d.appendChild(refs); } if (e.sending) {
+        var sd = mk('div', 'nc-sending', e.stuck ? 'queued \u2014 ' + e.stuck + ' ' : e.to ? (e.delivered ? 'delivered to ' + e.to : 'sending to ' + e.to + '\u2026') : 'sending\u2026');
+        if (e.stuck && n) { var now = mk('button', 'nc-sendnow', 'Send now'); now.title = 'Type it into the worker right away, without waiting'; now.onmousedown = function (ev) { ev.stopPropagation(); }; now.onclick = function () { post_({ type: 'sendNow', id: n.id }); }; sd.appendChild(now); }
+        d.appendChild(sd);
+      } }
     else if (e.k === 'asst') { d = mk('div', 'nc-msg nc-asst'); d.innerHTML = md(e.text); }
     else if (e.k === 'think') { d = mk('div', 'nc-think'); d.innerHTML = '<i></i><i></i><i></i> thinking\u2026'; }
     else {
@@ -190,10 +299,28 @@
     }
     return d;
   }
-  // Per-window response view: light (one line per turn), medium (first paragraph), full (everything).
+  // Workers always show their full text, whatever the zoom (the old light/medium overviews were removed).
+  function VS() { return (lastS && lastS.settings) || {}; } // view settings (Settings > Canvas view)
+  function num(v, d) { v = +v; return isFinite(v) && v > 0 ? v : d; }
+  function puckVars(el, w, h) { // scale to PW x PH; the corner radius is set before scaling, so it is pre-stretched to stay round
+    if (!w || !h) return; var sx = PW / w, sy = PH / h;
+    el.style.setProperty('--pkx', sx.toFixed(4)); el.style.setProperty('--pky', sy.toFixed(4));
+    el.style.setProperty('--pkr', (PR / sx).toFixed(1) + 'px / ' + (PR / sy).toFixed(1) + 'px');
+  }
+  function fillTick() {
+    var cv = document.querySelector('.cv-view'), vr = cv && cv.getBoundingClientRect(); if (!vr || !vr.width || !vr.height) return;
+    // each block's scale to become a puck
+    for (var pid in nodes) { var s0 = sz[pid] || { w: NW, h: NH }; puckVars(nodes[pid].root, s0.w, s0.h); }
+    document.querySelectorAll('.cv-card').forEach(function (c) { puckVars(c, parseFloat(c.style.width) || c.offsetWidth, parseFloat(c.style.height) || c.offsetHeight); });
+  }
+  setInterval(fillTick, 200);
+  // a queued message's "waiting" note depends on time, and a worker sitting on a question sends no updates: refresh those chats
+  setInterval(function () { for (var id in nodes) { var n = nodes[id]; if (n.w && n.pending && n.pending.length && n.chat.offsetParent) renderChat(n, n.w); } }, 2000);
+
   function applyView(nd, v) {
     if (nd.view === v && nd.vwSet) return;
-    nd.view = v; nd.vwSet = true;
+    var swap = nd.vwSet; nd.view = v; nd.vwSet = true;
+    nd.vw.style.setProperty('--lvl', v === 'light' ? 0.34 : v === 'medium' ? 0.67 : 1);
     [].forEach.call(nd.vw.children, function (b) { b.classList.toggle('on', b.dataset.v === v); });
     nd.root.classList.remove('v-light', 'v-medium', 'v-full'); nd.root.classList.add('v-' + v);
     nd.chat.textContent = ''; nd.ents = []; nd.fresh = true;
@@ -219,7 +346,7 @@
         if (lastA >= 0 && lastA === out.length - 1) out[lastA] = x; else { out.push(x); lastA = out.length - 1; }
         return;
       }
-      if (e.k === 'user') out.push({ k: 'user', text: clip(plain(e.text), 140), sending: e.sending });
+      if (e.k === 'user') out.push({ k: 'user', text: clip(plain(e.text), 140), sending: e.sending, stuck: e.stuck, to: e.to, delivered: e.delivered });
       else out.push(e);
     });
     return out;
@@ -236,7 +363,8 @@
     n.agt.textContent = ''; list.forEach(function (x) { var op = mk('option', null, x.label + (x.installed ? '' : ' (not installed)')); op.value = x.id; op.disabled = !x.installed && x.id !== cur; n.agt.appendChild(op); });
     n.agt.value = cur; n.mdl.textContent = '';
     (a.models || []).forEach(function (o) { var op = mk('option', null, o[0] ? o[1] : 'model'); op.value = o[0]; n.mdl.appendChild(op); });
-    n.eff.style.display = n.ult.style.display = a.efforts ? '' : 'none';
+    n.effRow.style.display = n.ultRow.style.display = a.efforts ? '' : 'none';
+    n.autRow.style.display = a.autoMode || a.id === 'claude' ? '' : 'none';
     n.au.textContent = ''; (a.auths || [['subscription', 'Subscription', '']]).forEach(function (o) {
       var missing = o[2] && !(keys[o[2]] && keys[o[2]].saved), op = mk('option', null, o[1] + (missing ? ' (add key…)' : ''));
       op.value = o[0]; if (missing) { op.dataset.missing = '1'; op.dataset.provider = o[2]; } n.au.appendChild(op);
@@ -244,36 +372,102 @@
     n.au.value = w.auth || 'subscription';
     n.root.classList.toggle('agent-other', cur !== 'claude');
   }
-  function esig(e) { return e.k + '|' + (e.text || '') + '|' + (e.sending ? 1 : 0) + '|' + (e.items ? e.items.join('\n') : ''); }
+  function esig(e) { return e.k + '|' + (e.text || '') + '|' + (e.sending ? 1 : 0) + '|' + (e.stuck || '') + '|' + (e.delivered ? 1 : 0) + '|' + (e.items ? e.items.join('\n') : ''); }
   function renderChat(n, w) {
     var c = n.chat, ents = viewEntries(entriesOf(n, w), n.view || 'full'), bottom = c.scrollTop + c.clientHeight >= c.scrollHeight - 30, old = n.ents || [], i = 0;
     while (i < ents.length && i < old.length && old[i] === esig(ents[i])) i++;
     if (i === ents.length && i === old.length) return;
+    var keep = n.prepend; n.prepend = null; // older turns were just added above: keep what is on screen where it is
     while (c.childNodes.length > i) c.removeChild(c.lastChild);
     n.ents = old.slice(0, i);
-    for (; i < ents.length; i++) { c.appendChild(entryEl(ents[i])); n.ents.push(esig(ents[i])); }
-    if (bottom || n.fresh) { c.scrollTop = c.scrollHeight; n.fresh = false; }
+    for (; i < ents.length; i++) { c.appendChild(entryEl(ents[i], n)); n.ents.push(esig(ents[i])); }
+    if (keep) c.scrollTop = keep.t + (c.scrollHeight - keep.h);
+    else if (bottom || n.fresh) { c.scrollTop = c.scrollHeight; n.fresh = false; }
+    if (c.scrollHeight <= c.clientHeight + 4 && moreChat(n)) setTimeout(function () { loadOlder(n); }, 0); // no scrollbar yet: fetch more right away
   }
   function renderDialog(n, w) {
-    var d = w.dialog, sig = d ? JSON.stringify(d) : '';
-    if (n.dsig === sig) return; n.dsig = sig; var p = n.dlg; p.textContent = '';
+    // introductions run by themselves: no choice menu, just an overlay on the message box
+    // start-up, auto-answered trust prompts and introductions also run by themselves: plain status text, never options
+    var prep = w.prep || (w.introducing ? 'Introducing workers…' : ''), intro = !!prep; n.root.classList.toggle('introing', intro);
+    // shown as a small task line under the chat (a thin spinning ring + the text), not over the message box
+    if (intro && !n.prepRow) { n.prepRow = mk('div', 'nd-prep'); n.prepRow.appendChild(mk('i', 'nd-spin')); n.prepRow.appendChild(mk('span', null, prep)); n.chat.after(n.prepRow); }
+    if (intro && n.prepRow.lastChild.textContent !== prep) n.prepRow.lastChild.textContent = prep;
+    var d = intro ? null : w.dialog, sig = d ? JSON.stringify(d) : '';
+    if (n.dsig === sig) return; n.dsig = sig; var p = n.dlg;
     n.root.classList.toggle('dlgon', !!d);
-    if (!d) { p.style.display = 'none'; return; }
-    p.style.display = ''; p.className = 'nd-dlg k-' + (d.kind || 'menu');
-    p.appendChild(mk('div', 'dlg-title', d.title || 'Claude needs a choice'));
-    if (d.body) p.appendChild(mk('div', 'dlg-body', d.body));
-    var ol = mk('div', 'dlg-opts');
-    (d.options || []).forEach(function (o, i) {
-      var b = mk('button', 'dlg-opt' + (o.selected ? ' sel' : ''), (i + 1) + '. ' + o.label);
-      b.onmousedown = function (e) { e.stopPropagation(); };
-      b.onclick = function () { post_({ type: 'choose', id: w.id, index: String(i) }); };
-      ol.appendChild(b);
-    });
-    p.appendChild(ol);
-    var es = mk('button', 'dlg-esc', 'Esc \u00B7 cancel'); es.onmousedown = function (e) { e.stopPropagation(); };
-    es.onclick = function () { post_({ type: 'input', id: w.id, data: '\x1b' }); }; p.appendChild(es);
+    if (!d) { p.textContent = ''; n.dlgShape = ''; p.style.display = 'none'; return; }
+    p.style.display = ''; p.className = 'nd-dlg k-' + (d.kind || 'menu') + (n.picking > Date.now() ? ' picking' : '');
+    // The menu is rebuilt only when its question or options change. A moving highlight (or a spinner elsewhere on the screen)
+    // just updates classes, so a click is never lost to a rebuild between mouse down and up. Options act on mouse down.
+    var labels = (d.options || []).map(function (o) { return o.label; }), shape = JSON.stringify([d.title, d.body, labels]);
+    if (n.dlgShape !== shape) {
+      n.dlgShape = shape; p.textContent = ''; n.picking = 0; p.classList.remove('picking'); // a new question / the submit screen: clickable straight away
+      p.appendChild(mk('div', 'dlg-title', d.title || 'Claude needs a choice'));
+      if (d.body) p.appendChild(mk('div', 'dlg-body', d.body));
+      var ol = mk('div', 'dlg-opts'); n.dlgBtns = [];
+      labels.forEach(function (label, i) {
+        var b = mk('button', 'dlg-opt', (i + 1) + '. ' + label);
+        b.onmousedown = function (e) {
+          e.stopPropagation(); if (e.button !== 0) return; e.preventDefault();
+          if (n.picking > Date.now()) return; // already answering this menu
+          n.picking = Date.now() + 2500; p.classList.add('picking'); b.classList.add('chosen');
+          post_({ type: 'choose', id: n.id, index: String(i) });
+        };
+        ol.appendChild(b); n.dlgBtns.push(b);
+      });
+      p.appendChild(ol);
+      var es = mk('button', 'dlg-esc', 'Esc \u00B7 cancel');
+      es.onmousedown = function (e) { e.stopPropagation(); if (e.button !== 0) return; e.preventDefault(); post_({ type: 'input', id: n.id, data: '\x1b' }); };
+      p.appendChild(es);
+    }
+    (d.options || []).forEach(function (o, i) { var b = n.dlgBtns[i]; if (b) b.classList.toggle('sel', !!o.selected); });
   }
-  function setMode(n, m) { n.mode = m; n.tg.classList.toggle('on', m === 'raw'); }
+  // Classic terminal view: a real terminal (xterm.js) on the worker's own session. Keystrokes go straight to the agent's pty;
+  // the backend streams its raw output here after a snapshot of the current screen + scrollback. Per worker, remembered (w.termView).
+  function termTheme(nd) {
+    var cs = getComputedStyle(nd.root), g = function (k, d) { return (cs.getPropertyValue(k) || '').trim() || d; };
+    return { background: g('--term', '#0a0a0e'), foreground: g('--text', '#e6e6ee'), cursor: g('--accent', '#0d99ff'), cursorAccent: g('--term', '#0a0a0e'), selectionBackground: 'rgba(127,127,127,.4)' };
+  }
+  function termFit(nd) {
+    if (!nd.xt || !nd.box.offsetWidth || !nd.box.offsetHeight) return;
+    var d = nd.fa.proposeDimensions(); if (!d || !d.cols || !d.rows) return;
+    var c = Math.max(40, Math.min(400, d.cols)), r = Math.max(10, Math.min(200, d.rows)); // same limits as the backend
+    if (c !== nd.xt.cols || r !== nd.xt.rows) nd.xt.resize(c, r);
+    if (c !== nd.sentC || r !== nd.sentR) { nd.sentC = c; nd.sentR = r; post_({ type: 'termResize', id: nd.id, cols: c, rows: r }); }
+  }
+  function termOpen(nd) {
+    if (nd.xt || !window.Terminal || !window.FitAddon) return; // xterm missing: the plain-text raw view is the fallback
+    var box = mk('div', 'nd-term'), id = nd.id; nd.root.insertBefore(box, nd.dlg); nd.box = box;
+    var xt = new Terminal({ fontFamily: 'Consolas, "Cascadia Mono", Menlo, monospace', fontSize: 12, scrollback: 10000, cursorBlink: true, theme: termTheme(nd) });
+    var fa = new FitAddon.FitAddon(); xt.loadAddon(fa); xt.open(box);
+    nd.xt = xt; nd.fa = fa; nd.xtReady = false; nd.thSig = '';
+    xt.onData(function (d) { post_({ type: 'input', id: id, data: d }); });
+    xt.onBinary(function (d) { post_({ type: 'input', id: id, data: d }); });
+    // Ctrl+C copies when text is selected (otherwise it interrupts, as in any terminal); Ctrl+Shift+C always copies
+    xt.attachCustomKeyEventHandler(function (e) {
+      if (e.type === 'keydown' && e.ctrlKey && (e.key === 'c' || e.key === 'C') && (e.shiftKey || xt.hasSelection())) {
+        var s = xt.getSelection(); if (s) { try { navigator.clipboard.writeText(s); } catch (x) { } xt.clearSelection(); } return false;
+      }
+      return true;
+    });
+    // keep the canvas from zooming / handling shortcuts while the terminal has them
+    box.addEventListener('wheel', function (e) { e.stopPropagation(); });
+    box.addEventListener('keydown', function (e) { e.stopPropagation(); });
+    box.addEventListener('mousedown', function (e) { if (e.button === 0) e.stopPropagation(); post_({ type: 'select', id: id }); });
+    var ft = 0; nd.ro = window.ResizeObserver ? new ResizeObserver(function () { clearTimeout(ft); ft = setTimeout(function () { termFit(nd); }, 60); }) : null;
+    if (nd.ro) nd.ro.observe(box);
+    post_({ type: 'termAttach', id: id }); setTimeout(function () { termFit(nd); }, 0);
+  }
+  function termClose(nd) {
+    if (!nd.xt) return;
+    try { nd.ro && nd.ro.disconnect(); nd.xt.dispose(); } catch (e) { }
+    nd.box.remove(); nd.xt = nd.fa = nd.box = nd.ro = null; nd.xtReady = false; nd.sentC = nd.sentR = 0;
+  }
+  function setMode(n, m) {
+    n.mode = m; n.tg.classList.toggle('on', m === 'raw');
+    if (m === 'raw') termOpen(n); else termClose(n);
+    n.root.classList.toggle('termview', !!n.xt);
+  }
 
   // @-mention autocomplete for message boxes: type @ then Tab/Enter to insert a reference to a canvas element.
   // While typing the mention is rainbow and the candidate element gets an animated outline; once completed it turns blue.
@@ -371,7 +565,7 @@
       var b = mk('button', null, k[0]); b.title = 'Send key to terminal'; b.onmousedown = function (e) { e.stopPropagation(); };
       b.onclick = function () { if (k[1] === 'RESTART') post_({ type: 'restart', id: id }); else post_({ type: 'input', id: id, data: k[1] }); }; keys.appendChild(b);
     });
-    var tg = mk('button', 'nd-tg', '\u2328'); tg.title = 'Toggle chat / raw terminal'; tg.onmousedown = function (e) { e.stopPropagation(); };
+    var tg = mk('button', 'nd-tg', '>_'); tg.title = 'Classic terminal view: the worker\u2019s real terminal, type straight into it. Click again for the chat view.'; tg.onmousedown = function (e) { e.stopPropagation(); };
     var agt = mk('select', 'nd-sel nd-agent'), mdl = mk('select', 'nd-sel'), eff = mk('select', 'nd-sel'), ult = mk('button', 'nd-ult', 'ultracode');
     agt.title = 'Which coding agent runs in this window. Switching starts a fresh conversation in that tool.';
     agt.onmousedown = function (e) { e.stopPropagation(); };
@@ -388,30 +582,68 @@
     [mdl, eff, ult].forEach(function (c) { c.onmousedown = function (e) { e.stopPropagation(); post_({ type: 'select', id: id }); }; });
     function pushAgent(u) { var nd = nodes[id]; if (nd) nd.agentHold = Date.now() + 3000; post_({ type: 'setAgent', id: id, model: mdl.value, effort: eff.value, ultracode: u }); }
     mdl.onchange = function () { pushAgent(ult.classList.contains('on')); }; eff.onchange = mdl.onchange;
-    ult.onclick = function () { var on = !ult.classList.contains('on'); ult.classList.toggle('on', on); pushAgent(on); };
-    var vw = mk('span', 'nd-view'); vw.title = 'How much of each response to show';
-    [['light', 'L', 'Light: one line per turn'], ['medium', 'M', 'Medium: first paragraph of each reply'], ['full', 'F', 'Full: everything']].forEach(function (o) {
-      var b = mk('button', null, o[1]); b.dataset.v = o[0]; b.title = o[2];
-      b.onmousedown = function (e) { e.stopPropagation(); };
-      b.onclick = function () { var nd = nodes[id]; if (!nd) return; nd.viewHold = Date.now() + 3000; applyView(nd, o[0]); post_({ type: 'setView', id: id, view: o[0] }); if (nd.w) renderChat(nd, nd.w); };
-      vw.appendChild(b);
-    });
-    head.append(dot, name, agt, mdl, au, eff, ult, vw, st); // raw/chat toggle and key buttons intentionally not shown
+    ult.textContent = 'off'; ult.onclick = function () { var on = !ult.classList.contains('on'); ult.classList.toggle('on', on); ult.textContent = on ? 'on' : 'off'; pushAgent(on); };
+    // auto mode: the agent runs tools and edits without stopping to ask (restarts the session, keeps the conversation)
+    var aut = mk('button', 'nd-ult nd-auto', 'off'); aut.title = 'Auto mode: the worker acts without asking for approval first. Restarts the session, keeps the conversation.';
+    aut.onmousedown = function (e) { e.stopPropagation(); };
+    aut.onclick = function () { var on = !aut.classList.contains('on'); aut.classList.toggle('on', on); aut.textContent = on ? 'on' : 'off'; var nd = nodes[id]; if (nd) nd.agentHold = Date.now() + 4000; post_({ type: 'setAgent', id: id, autoMode: on }); };
+    // all of the worker's settings live behind one ⋯ button, so the header stays clean
+    var more = mk('button', 'nd-more', '⋯'); more.title = 'Worker settings';
+    var set = mk('div', 'nd-set'); set.style.display = 'none';
+    function row(label, ctl) { var r = mk('div', 'nd-set-row'); r.append(mk('span', 'nd-set-lbl', label), ctl); set.appendChild(r); return r; }
+    row('Agent', agt); row('Model', mdl); var effRow = row('Effort', eff); row('Sign-in', au); var ultRow = row('Ultracode', ult); var autRow = row('Auto mode', aut);
+    set.onmousedown = function (e) { e.stopPropagation(); };
+    function closeSet(e) { if (e && (set.contains(e.target) || more.contains(e.target))) return; set.style.display = 'none'; more.classList.remove('on'); document.removeEventListener('mousedown', closeSet, true); }
+    more.onmousedown = function (e) { e.stopPropagation(); };
+    more.onclick = function () {
+      if (set.style.display !== 'none') { closeSet(); return; }
+      set.style.display = ''; more.classList.add('on'); document.addEventListener('mousedown', closeSet, true);
+    };
+    // how much of the screen this worker fills; that decides how much of each reply it shows (zoom in for more)
+    var vw = mk('span'); vw.style.display = 'none'; // detail level follows how much of the screen the worker fills
+    head.append(dot, name, st, vw, more, tg); // key buttons intentionally not shown (the terminal view takes keys directly)
     var out = mk('pre', 'nd-out'), chat = mk('div', 'nd-chat'), dlg = mk('div', 'nd-dlg'), inRow = mk('div', 'nd-in'), ta = mk('textarea'), go = mk('button', null, '➤');
     ta.rows = 1; ta.placeholder = 'Message ' + (w.name || 'worker') + '…'; ta.spellcheck = false;
-    function sendIt() { var v = ta.value.trim(); if (!v) return; var nd = nodes[id]; if (nd) { var base = (nd.lastChat || []).filter(function (m) { return m.role === 'user' && String(m.text).trim() === v; }).length; (nd.pending = nd.pending || []).push({ text: v, base: base, t: Date.now() }); nd.fresh = true; if (nd.w) renderChat(nd, nd.w); } post_({ type: 'send', id: id, text: v }); ta.value = ''; ta.style.height = 'auto'; }
+    function sendIt() {
+      var v = cleanText(ta.value).trim(), nd = nodes[id], att = (nd && nd.att) || [];
+      if (att.some(function (a) { return !a.path && !a.err; })) { if (window.AsterisToast) AsterisToast('Still attaching…'); return; }
+      var files = att.filter(function (a) { return a.path; }).map(function (a) { return a.path; });
+      if (!v && !files.length) return;
+      if (!v) v = 'Have a look at the attached file' + (files.length > 1 ? 's.' : '.'); // same default the backend would use
+      var rm = nd && nd.w && nd.w.remote, ref = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      if (rm && !rm.live) { if (window.AsterisToast) AsterisToast('Not sent. ' + rm.note); return; } // what was typed stays in the box
+      if (nd) {
+        var shown = v + (files.length ? '\n\n[Asterris] Attached files:\n' + files.map(function (f) { return '- ' + f; }).join('\n') : '');
+        var base = (nd.lastChat || []).filter(function (m) { return m.role === 'user' && msgKey(m.text) === msgKey(shown); }).length;
+        (nd.pending = nd.pending || []).push({ text: shown, base: base, t: Date.now(), ref: ref, to: rm ? rm.host : '' }); nd.fresh = true; // (`to` only labels the sending note)
+        nd.att = []; nd.attRow.textContent = ''; paintAtt(nd); if (nd.w) renderChat(nd, nd.w);
+      }
+      post_({ type: 'send', id: id, text: v, files: files, ref: ref }); ta.value = ''; ta.style.height = 'auto';
+    }
     AsterisMention.attach(ta, function () {
       var ws = ((lastS && lastS.workers) || []).filter(function (w) { return w.id !== id; }).map(function (w) { return { id: w.id, title: w.name, kind: 'worker' }; });
       return ws.concat(((lastS && lastS.elements) || []).filter(function (e) { return e.workerId === id; }));
     });
-    ta.onkeydown = function (e) { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendIt(); } };
+    // Enter sends; Enter again on the now-empty box (or Esc) leaves it, so keys go back to the canvas (hotkeys, Delete...)
+    ta.onkeydown = function (e) {
+      e.stopPropagation();
+      if (e.key === 'Escape') { ta.blur(); return; }
+      if (e.key !== 'Enter' || e.shiftKey) return;
+      e.preventDefault(); var nd = nodes[id];
+      if (!ta.value.trim() && !(nd && nd.att && nd.att.length)) { ta.blur(); return; }
+      sendIt();
+    };
     ta.oninput = function () { ta.style.height = 'auto'; ta.style.height = Math.min(90, ta.scrollHeight) + 'px'; };
     go.onclick = sendIt; inRow.append(ta, go);
     var h = mk('div', 'nd-hidden-handle');
     var rs = mk('div', 'nd-rs'); rs.title = 'Resize';
     var lod = mk('div', 'nd-lod'), lodn = mk('div', 'nd-lodname'), lods = mk('div', 'nd-lodst'); lod.append(lodn, lods);
-    dlg.style.display = 'none'; n.append(head, chat, out, dlg, inRow, h, rs, lod); layer.appendChild(n); addSites(n, 'w', w.id);
+    var attRow = mk('div', 'nd-att'); attRow.style.display = 'none';
+    ta.addEventListener('paste', function (e) { var nd = nodes[id]; if (nd) onPaste(nd, e); });
+    dlg.style.display = 'none'; n.append(head, set, chat, out, dlg, attRow, inRow, h, rs, lod); layer.appendChild(n); addSites(n, 'w', w.id);
     n.addEventListener('mousedown', function () { post_({ type: 'select', id: id }); });
+    lod.addEventListener('mousedown', function (e) { var v = n.closest('.cv-view'); if (n.classList.contains('mini') || (v && v.classList.contains('lod-full'))) head.onmousedown(e); }); // a small tile, or a solid colour block: drag from anywhere
+    lod.addEventListener('dblclick', function () { if (!n.classList.contains('mini')) return; sz[id] = { w: 720, h: 540 }; fit(id); drawLinks(); hold[id] = Date.now() + 2500; var p = pos[id]; post_({ type: 'moveWorker', id: id, x: p.x, y: p.y, w: 720, h: 540 }); });
     head.onmousedown = function (e) {
       if (e.button !== 0) return; e.preventDefault();
       post_({ type: 'select', id: id }); var p = pos[id];
@@ -423,16 +655,28 @@
       function mv(ev) { sz[id] = { w: Math.max(240, Math.round(s0.w + (ev.clientX - x0) / z)), h: Math.max(150, Math.round(s0.h + (ev.clientY - y0) / z)) }; fit(id); drawLinks(); }
       function up() {
         window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up);
+        if (isMini(sz[id])) { sz[id] = { w: PW, h: PH }; fit(id); drawLinks(); } // snap to puck size
         hold[id] = Date.now() + 2500; var p = pos[id]; post_({ type: 'moveWorker', id: id, x: p.x, y: p.y, w: sz[id].w, h: sz[id].h });
       }
       window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
     };
     h.onmousedown = function (e) { e.preventDefault(); e.stopPropagation(); conn = { id: id, kind: 'w', cx: e.clientX, cy: e.clientY }; };
-    var nd = (nodes[id] = { au: au, agt: agt, lodn: lodn, lods: lods, vw: vw, view: 'full', mdl: mdl, eff: eff, ult: ult, root: n, dot: dot, name: name, st: st, out: out, chat: chat, dlg: dlg, tg: tg, mode: 'chat', ta: ta, stick: true });
-    tg.onclick = function () { setMode(nd, nd.mode === 'chat' ? 'raw' : 'chat'); if (nd.w) { n.classList.toggle('rawview', nd.mode === 'raw'); } if (nd.mode === 'raw') nd.out.scrollTop = nd.out.scrollHeight; else nd.chat.scrollTop = nd.chat.scrollHeight; };
+    var nd = (nodes[id] = { id: id, attRow: attRow, att: [], au: au, agt: agt, lodn: lodn, lods: lods, vw: vw, view: 'full', mdl: mdl, eff: eff, ult: ult, aut: aut, effRow: effRow, ultRow: ultRow, autRow: autRow, root: n, dot: dot, name: name, st: st, out: out, chat: chat, dlg: dlg, tg: tg, mode: 'chat', ta: ta, stick: true });
+    chat.addEventListener('scroll', function () { if (chat.scrollTop < 80) loadOlder(nd); }); // near the top: fetch earlier turns
+    tg.onclick = function () {
+      var on = nd.mode !== 'raw'; nd.termHold = Date.now() + 3000;
+      post_({ type: 'setTermView', id: id, on: on }); // before termOpen's attach, so the backend is already streaming
+      setMode(nd, on ? 'raw' : 'chat');
+      if (nd.w) n.classList.toggle('rawview', on || !!nd.w.noChat);
+      if (nd.xt) nd.xt.focus(); else if (on) nd.out.scrollTop = nd.out.scrollHeight; else nd.chat.scrollTop = nd.chat.scrollHeight;
+    };
     return nd;
   }
-  function fit(id) { var n = nodes[id] && nodes[id].root, s = sz[id]; if (n && s) { n.style.width = s.w + 'px'; n.style.height = s.h + 'px'; } }
+  // A worker resized below MINI_W x MINI_H is too small to use: it collapses into a puck-sized tile (name + state).
+  // Drag the tile to move it, drag its corner to grow it back, or double-click it to restore the normal size.
+  var MINI_W = 420, MINI_H = 280;
+  function isMini(s) { return s.w < MINI_W || s.h < MINI_H; }
+  function fit(id) { var n = nodes[id] && nodes[id].root, s = sz[id]; if (n && s) { n.style.width = s.w + 'px'; n.style.height = s.h + 'px'; n.classList.toggle('mini', isMini(s)); } }
   // Turn an Asterris-injected prompt into a one-line explanation of what happened.
   function autoNote(txt) {
     var shot = /A screenshot of your connected canvas (\w+) "([^"]*)"/.exec(txt);
@@ -532,10 +776,51 @@
     if (Math.abs(dx) * a.hh > Math.abs(dy) * a.hw) return dx > 0 ? { x: a.x + a.hw, y: a.y, nx: 1, ny: 0, n: 'r' } : { x: a.x - a.hw, y: a.y, nx: -1, ny: 0, n: 'l' };
     return dy > 0 ? { x: a.x, y: a.y + a.hh, nx: 0, ny: 1, n: 'b' } : { x: a.x, y: a.y - a.hh, nx: 0, ny: -1, n: 't' };
   }
+  // Puck mode (max zoom-out): every block becomes the same small rounded rectangle (PW x PH world units, corner radius PR),
+  // so the neatest link is a straight line from edge to edge.
+  var PW = 260, PH = 170, PR = 28;
+  function puckMode() { var v = document.querySelector('.cv-view'); return !!(v && v.classList.contains('puck')); }
+  // Going into / out of puck mode the blocks shrink or grow over 0.45s (canvas.css); the links morph along with them instead of
+  // jumping: pk runs 0 (normal: curves between side midpoints) -> 1 (pucks: straight edge-to-edge lines) with the same easing,
+  // the boxes the links attach to shrink with the blocks, and each curve straightens gradually.
+  var PK_MS = 450, pkA = { from: 0, to: 0, t0: 0 }, pkRaf = 0;
+  function bez(x1, y1, x2, y2) { // CSS cubic-bezier timing function
+    return function (x) {
+      var t = x;
+      for (var i = 0; i < 8; i++) {
+        var fx = 3 * x1 * t * (1 - t) * (1 - t) + 3 * x2 * t * t * (1 - t) + t * t * t - x; if (Math.abs(fx) < 1e-4) break;
+        var dx = 3 * x1 * (1 - t) * (1 - t) + 6 * (x2 - x1) * t * (1 - t) + 3 * (1 - x2) * t * t; t = Math.max(0, Math.min(1, t - fx / (dx || 1e-6)));
+      }
+      return 3 * y1 * t * (1 - t) * (1 - t) + 3 * y2 * t * t * (1 - t) + t * t * t;
+    };
+  }
+  var pkEase = bez(0.5, 0, 0.2, 1); // same curve as the blocks' transform transition
+  function pkNow() { var t = Math.min(1, (performance.now() - pkA.t0) / PK_MS); return pkA.from + (pkA.to - pkA.from) * pkEase(t); }
+  function pkSync() { // called on every link redraw: start a morph when puck mode flips, and keep redrawing until it ends
+    var want = puckMode() ? 1 : 0; if (want === pkA.to) return;
+    pkA = pkA.t0 ? { from: pkNow(), to: want, t0: performance.now() } : { from: want, to: want, t0: 1 }; // the very first draw doesn't animate
+    if (svg) svg.style.setProperty('--pk', want);
+    cancelAnimationFrame(pkRaf);
+    (function frame() { drawLinks(); if (performance.now() - pkA.t0 < PK_MS) pkRaf = requestAnimationFrame(frame); })();
+  }
+  function lerp(a, b, k) { return a + (b - a) * k; }
   function route(a, b) {
     a.hw = a.hw || 1; a.hh = a.hh || 1;
-    var s = side(a, b), e = side(b, a), dist = Math.hypot(e.x - s.x, e.y - s.y), k = Math.max(40, dist * 0.42);
-    var c1 = { x: s.x + s.nx * k, y: s.y + s.ny * k }, c2 = { x: e.x + e.nx * k, y: e.y + e.ny * k };
+    var k = b.hw > 1 ? pkNow() : 0; // a link being dragged out (b is the mouse) stays a plain curve
+    if (k > 0.999) {
+      var q1 = edge({ x: a.x, y: a.y, hw: PW / 2 + 6, hh: PH / 2 + 6 }, b), q2 = edge({ x: b.x, y: b.y, hw: PW / 2 + 6, hh: PH / 2 + 6 }, a);
+      return { d: 'M' + q1.x + ' ' + q1.y + ' L' + q2.x + ' ' + q2.y, p1: q1, p2: q2, sa: side(a, b).n, sb: side(b, a).n };
+    }
+    // the boxes as they are at this point of the morph (blocks scale around their centres)
+    var A = k ? { x: a.x, y: a.y, hw: lerp(a.hw, PW / 2, k), hh: lerp(a.hh, PH / 2, k) } : a, B = k ? { x: b.x, y: b.y, hw: lerp(b.hw, PW / 2, k), hh: lerp(b.hh, PH / 2, k) } : b;
+    var s = side(A, B), e = side(B, A), dist = Math.hypot(e.x - s.x, e.y - s.y), kk = Math.max(40, dist * 0.42);
+    var c1 = { x: s.x + s.nx * kk, y: s.y + s.ny * kk }, c2 = { x: e.x + e.nx * kk, y: e.y + e.ny * kk };
+    if (k) { // blend the curve into the straight line (a cubic whose control points sit on its ends is straight)
+      var p1 = edge({ x: A.x, y: A.y, hw: A.hw + 6 * k, hh: A.hh + 6 * k }, B), p2 = edge({ x: B.x, y: B.y, hw: B.hw + 6 * k, hh: B.hh + 6 * k }, A);
+      var L = function (u, v) { return { x: lerp(u.x, v.x, k), y: lerp(u.y, v.y, k) }; };
+      var S = L(s, p1), C1 = L(c1, p1), C2 = L(c2, p2), E = L(e, p2);
+      return { d: 'M' + S.x + ' ' + S.y + ' C' + C1.x + ' ' + C1.y + ' ' + C2.x + ' ' + C2.y + ' ' + E.x + ' ' + E.y, p1: S, p2: E, sa: s.n, sb: e.n };
+    }
     return { d: 'M' + s.x + ' ' + s.y + ' C' + c1.x + ' ' + c1.y + ' ' + c2.x + ' ' + c2.y + ' ' + e.x + ' ' + e.y, p1: s, p2: e, sa: s.n, sb: e.n };
   }
   var tip = null;
@@ -544,6 +829,13 @@
     tip.textContent = text; tip.style.left = (e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px'; tip.style.display = 'block';
   }
   function hideTip() { if (tip) tip.style.display = 'none'; }
+  // Links are redrawn on every canvas update, which deletes the line under the mouse without a "mouseleave": the tooltip
+  // used to stay up. Hide it whenever the mouse isn't on a link (checked on move, after each redraw, and on click/scroll).
+  var tipAt = null;
+  function tipCheck() { if (!tip || tip.style.display === 'none') return; var t = tipAt && document.elementFromPoint(tipAt.x, tipAt.y); if (!t || !t.closest || !t.closest('.nd-hit')) hideTip(); }
+  window.addEventListener('mousemove', function (e) { tipAt = { x: e.clientX, y: e.clientY }; if (tip && tip.style.display !== 'none' && !(e.target.closest && e.target.closest('.nd-hit'))) hideTip(); }, true);
+  ['mousedown', 'wheel', 'blur', 'keydown'].forEach(function (ev) { window.addEventListener(ev, function (e) { if (ev === 'keydown' && e.key === 'Shift') return; hideTip(); }, true); });
+  document.addEventListener('mouseleave', hideTip);
   function addLink(line, d, onDelete, what) {
     var g = sv('g', { class: 'nd-grp' }), hit = sv('path', { d: d, class: 'nd-hit' });
     g.append(line, hit);
@@ -558,7 +850,7 @@
   window.addEventListener('keyup', function (e) { if (e.key === 'Shift' && svg) svg.classList.remove('shift'); });
 
   function drawLinks() {
-    if (!svg) return; svg.textContent = '';
+    if (!svg) return; pkSync(); svg.textContent = '';
     var defs = sv('defs', {}), mkr = sv('marker', { id: 'nd-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' });
     mkr.appendChild(sv('path', { d: 'M0 0L10 5L0 10z', fill: 'var(--accent)' })); defs.appendChild(mkr); svg.appendChild(defs);
     var used = {};
@@ -566,9 +858,8 @@
     links.forEach(function (l) {
       var a = center(l.from), b = center(l.to); if (!a || !b || (a.x === b.x && a.y === b.y)) return;
       var rt = route(a, b); mark('w:' + l.from, rt.sa); mark('w:' + l.to, rt.sb);
-      var line = sv('path', { d: rt.d, class: 'nd-link ' + l.kind });
-      if (l.kind === 'slave') line.setAttribute('marker-end', 'url(#nd-arrow)'); // arrow points master -> slave
-      addLink(line, rt.d, function () { post_({ type: 'unlink', id: l.id }); }, l.kind === 'slave' ? 'master → slave' : 'colleagues');
+      var line = sv('path', { d: rt.d, class: 'nd-link colleague' });
+      addLink(line, rt.d, function () { post_({ type: 'unlink', id: l.id }); }, 'colleagues');
     });
     ((lastS && lastS.elements) || []).forEach(function (el) {
       if (!el.workerId) return;
@@ -581,11 +872,17 @@
       ((el.config && el.config.targets) || []).forEach(function (tid) {
         var isW = !!pos[tid], a = isW ? center(tid) : cardBox(tid), b = cardBox(el.id); if (!a || !b) return;
         var rt = route(a, b); mark((isW ? 'w:' : 'e:') + tid, rt.sa); mark('e:' + el.id, rt.sb);
-        var line = sv('path', { d: rt.d, class: 'nd-link watch k-' + el.kind });
-        addLink(line, rt.d, function () { toggleTarget(el.id, tid); }, (el.kind === 'github' ? 'GitHub watches ' : el.kind === 'diff' ? 'Diff watches ' : 'Activity watches ') + (isW ? 'worker' : 'group'));
+        var ro = el.kind === 'folder' && ((el.config.modes || {})[tid] === 'r');
+        var line = sv('path', { d: rt.d, class: 'nd-link watch k-' + el.kind + (ro ? ' ro' : '') });
+        addLink(line, rt.d, function () { toggleTarget(el.id, tid); }, el.kind === 'folder' ? (ro ? 'can read ' : 'can read & write ') + (el.title || 'this folder') + ' (click to remove access)' : (el.kind === 'instruct' ? (el.title || 'Instructions') + ' apply to this ' : el.kind === 'code' ? 'Code window saves into ' : el.kind === 'github' ? 'GitHub watches ' : el.kind === 'diff' ? 'Diff watches ' : 'Activity watches ') + (isW ? 'worker' : el.kind === 'code' || el.kind === 'github' || el.kind === 'diff' ? 'folder' : 'group'));
       });
     });
-    applyUsed(used);
+    applyUsed(used); tipCheck(); // the line under the mouse may have just been replaced
+    var pk = pkNow(); // mid-morph: line thickness eases between its normal width and the puck width (9) too
+    if (pk > 0.001 && pk < 0.999) [].forEach.call(svg.querySelectorAll('.nd-link'), function (l) {
+      var c = l.getAttribute('class') || '', w0 = /\bbind\b/.test(c) ? 2.5 : /\bk-folder\b/.test(c) ? 2 : /\bwatch\b/.test(c) ? 2.5 : 2;
+      l.style.strokeWidth = lerp(w0, 9, pk).toFixed(2);
+    });
     var origin = conn && (conn.kind === 'e' ? cardBox(conn.id) : pos[conn.id] && center(conn.id));
     if (conn && origin) {
       var a2 = origin, r = svg.getBoundingClientRect(), sc = layer.getBoundingClientRect();
@@ -596,6 +893,42 @@
 
   window.AsterisNodes = {
     redraw: function () { drawLinks(); },
+    // the other computer confirmed a message, or it couldn't be delivered (then it goes back into the box)
+    onRemoteSend: function (d) {
+      var nd = nodes[d.id]; if (!nd) { if (!d.ok && window.AsterisToast) AsterisToast('Not sent. ' + d.error); return; }
+      if (d.ok) (nd.pending || []).forEach(function (p) { if (p.ref === d.ref) p.delivered = true; });
+      else {
+        nd.pending = (nd.pending || []).filter(function (p) { return p.ref !== d.ref; });
+        if (!nd.ta.value) { nd.ta.value = d.text || ''; nd.ta.dispatchEvent(new Event('input')); }
+        if (window.AsterisToast) AsterisToast('Not sent. ' + d.error);
+      }
+      if (nd.w) renderChat(nd, nd.w);
+    },
+    // classic terminal view stream: termSnap = full screen + scrollback (start over), term = raw output after it
+    // a pasted file reached the worker's bus folder (or failed)
+    onAttached: function (d) {
+      var nd = nodes[d.id], a = nd && (nd.att || []).filter(function (x) { return x.ref === d.ref; })[0]; if (!a) return;
+      a.chip.classList.remove('up');
+      if (d.error) { a.err = true; a.chip.classList.add('bad'); a.chip.title = a.name + ': ' + d.error; if (window.AsterisToast) AsterisToast('Could not attach ' + a.name + ': ' + d.error); }
+      else { a.path = d.path; a.chip.title = d.path; }
+    },
+    // older conversation turns arrived (see loadOlder): put them in front, keeping the view where it was
+    onChatOlder: function (d) {
+      var nd = nodes[d.id], h = nd && nd.hist; if (!h || !nd.w || d.sid !== nd.w.sessionId) return;
+      h.loading = 0; h.from = Math.max(h.from, d.from || 0);
+      var first = h.list.length ? h.list[0].i : Infinity, add = (d.turns || []).filter(function (t) { return t.i < first; });
+      if (add.length) {
+        h.list = add.concat(h.list);
+        if (!nd.chat.offsetParent) { renderChat(nd, nd.w); return; }
+        nd.prepend = { h: nd.chat.scrollHeight, t: nd.chat.scrollTop };
+      } else if (h.list.length) h.from = h.list[0].i; // nothing earlier came back: this is the start
+      renderChat(nd, nd.w);
+    },
+    onTerm: function (d) {
+      var nd = nodes[d.id]; if (!nd || !nd.xt) return;
+      if (d.type === 'termSnap') { nd.xt.reset(); nd.xt.write(d.d || ''); nd.xtReady = true; }
+      else if (nd.xtReady) nd.xt.write(d.d);
+    },
     setCollapsed: function (gid, v) { var g = lastS && (lastS.elements || []).filter(function (e) { return e.id === gid; })[0]; if (g) { g.config = g.config || {}; g.config.collapsed = v; } applyCollapse(); drawLinks(); },
     // workers whose centre is inside a canvas rect (used by group frames)
     inRect: function (r) { var out = []; for (var id in pos) { var s = sz[id] || { w: NW, h: NH }, p = pos[id], w = lastS && (lastS.workers || []).filter(function (x) { return x.id === id; })[0];
@@ -608,6 +941,9 @@
         if (!built || !layer || !layer.isConnected) { built = build(); nodes = {}; }
         if (!built) return;
         lastS = s; var ws = s.workers || [], ids = {}, idx = 0;
+        var vs = s.settings || {}, tsig = [vs.colourBlocks, vs.colourBlockZoomPct, vs.pucks, vs.puckZoomPct].join('|');
+        if (tsig !== window._ndTxtSig) { window._ndTxtSig = tsig; var de = document.documentElement.style;
+          if (window.AsterisView) { var V = AsterisView.get(); AsterisView.set(V.x, V.y, V.z); } } // re-apply zoom effects with the new settings
         ws.forEach(function (w, i) {
           ids[w.id] = 1;
           var n = nodes[w.id] || makeNode(w);
@@ -618,20 +954,24 @@
           }
           if (!(hold[w.id] > Date.now())) sz[w.id] = { w: w.w || NW, h: w.h || NH };
           placed[w.id] = 1; place(w.id); fit(w.id);
-          n.name.dataset.cur = w.name; if (document.activeElement !== n.name) n.name.value = w.name; n.st.textContent = w.state.toLowerCase().replace('needsinput', 'needs you');
+          n.name.dataset.cur = w.name; if (document.activeElement !== n.name) n.name.value = w.name; n.st.textContent = w.state.toLowerCase().replace('needsinput', 'needs you').replace('remote', 'on another computer');
+          n.st.title = w.remote ? (w.remote.live ? 'Runs on ' + w.remote.host : w.remote.note) : '';
           fillAgent(n, w, s.agents);
-          if (!(n.agentHold > Date.now())) { n.au.value = w.auth || 'subscription'; n.agt.value = w.agent || 'claude'; n.mdl.value = w.model || ''; n.eff.value = w.effort || ''; n.ult.classList.toggle('on', !!w.ultracode); }
+          if (!(n.agentHold > Date.now())) { n.au.value = w.auth || 'subscription'; n.agt.value = w.agent || 'claude'; n.mdl.value = w.model || ''; n.eff.value = w.effort || ''; n.ult.classList.toggle('on', !!w.ultracode); n.ult.textContent = w.ultracode ? 'on' : 'off'; n.aut.classList.toggle('on', !!w.autoMode); n.aut.textContent = w.autoMode ? 'on' : 'off'; }
+          n.root.classList.toggle('w-auto', !!w.autoMode);
           n.st.className = 'nd-st s-' + w.state.toLowerCase(); n.dot.style.background = COLORS[(w.color || 0) % 7];
-          n.root.style.setProperty('--wc', COLORS[(w.color || 0) % 7]); n.lodn.textContent = w.name; n.lods.textContent = w.state.toLowerCase().replace('needsinput', 'needs you');
+          n.root.style.setProperty('--wc', COLORS[(w.color || 0) % 7]); n.lodn.textContent = w.name; n.lods.textContent = w.state.toLowerCase().replace('needsinput', 'needs you').replace('remote', 'elsewhere');
           n.root.classList.toggle('w-busy', w.state === 'Busy'); n.root.classList.toggle('w-needs', w.state === 'NeedsInput');
           var txt = (w.id === s.selected && s.detail > 0 && s.summary) ? s.summary : (w.out || '…');
           if (n.txt !== txt) { var o = n.out, bottom = o.scrollTop + o.clientHeight >= o.scrollHeight - 24; o.textContent = txt; n.txt = txt; if (bottom) o.scrollTop = o.scrollHeight; }
-          n.w = w; n.lastChat = w.chat || []; if (!(n.viewHold > Date.now())) applyView(n, w.view || 'full');
-          var useRaw = n.mode === 'raw' || w.noChat || w.state === 'NoSource' || w.state === 'Cloning' || (!(w.chat && w.chat.length) && String(w.state).toLowerCase() === 'starting'); n.root.classList.toggle('rawview', useRaw);
+          cacheChat(n, w); n.w = w; n.lastChat = n.hist.list; if (!n.vwSet) applyView(n, 'full'); // after that, fillTick picks the level from screen fill
+          if (!(n.termHold > Date.now()) && (n.mode === 'raw') !== !!w.termView) setMode(n, w.termView ? 'raw' : 'chat');
+          if (n.xt) { var th = termTheme(n), sig = th.background + th.foreground + th.cursor; if (n.thSig !== sig) { n.thSig = sig; n.xt.options.theme = th; } }
+          var useRaw = n.mode === 'raw' || w.noChat || w.state === 'NoSource' || w.state === 'Remote' || w.state === 'Cloning' || (!(w.chat && w.chat.length) && String(w.state).toLowerCase() === 'starting'); n.root.classList.toggle('rawview', useRaw);
           if (!useRaw) renderChat(n, w); renderDialog(n, w);
-          n.ta.placeholder = 'Message ' + w.name + '…'; n.root.classList.toggle('on', w.id === s.selected);
+          n.ta.placeholder = !w.remote || w.remote.live ? 'Message ' + w.name + '…' : 'Can’t send yet: not connected to ' + w.remote.host; n.root.classList.toggle('on', w.id === s.selected);
         });
-        for (var id in nodes) if (!ids[id]) { nodes[id].root.remove(); delete nodes[id]; delete pos[id]; }
+        for (var id in nodes) if (!ids[id]) { termClose(nodes[id]); nodes[id].root.remove(); delete nodes[id]; delete pos[id]; }
         links = s.links || []; if (!drag) drawLinks();
         (s.elements || []).forEach(function (el) { var c = document.querySelector('.cv-card[data-id="' + el.id + '"]'); if (c) c.style.borderTop = el.config && el.config.color ? '3px solid ' + el.config.color : ''; });
         applyCollapse(); ensureHandles(); paintSel();

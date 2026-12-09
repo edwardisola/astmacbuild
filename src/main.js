@@ -1,5 +1,5 @@
 process.env.ASTERRIS_HOME = process.env.ASTERRIS_HOME || require('path').join(require('os').homedir(), '.asterris-desktop'); // canvas, workers and keys live here
-const { app, BrowserWindow, ipcMain, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeTheme, shell, powerMonitor } = require('electron');
 const path = require('path');
 const { Core } = require('./core/core');
 let win, core;
@@ -31,7 +31,9 @@ function setupUpdates() {
 app.whenReady().then(() => {
   core = new Core();
   win = new BrowserWindow({ width: 1400, height: 900, backgroundColor: '#0e0e12', title: 'Asterris', autoHideMenuBar: true, icon: path.join(__dirname, 'ui', 'logo.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true } });
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true,
+      backgroundThrottling: false } }); // a minimised window still renews the sign-in and answers other computers
+  powerMonitor.on('resume', () => toUI({ type: 'authStale' })); // the sign-in may have expired during sleep
   win.loadFile(path.join(__dirname, 'ui', 'index.html'));
   // web links (website, "get a key", docs) open in the user's browser, not in a bare app window
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
@@ -44,6 +46,25 @@ app.whenReady().then(() => {
 ipcMain.on('ui:post', (_e, m) => { try {
     if (m && m.type === 'titlebar') { nativeTheme.themeSource = m.dark ? 'dark' : 'light'; if (m.bg) win.setBackgroundColor(m.bg); return; }
     if (m && m.type === 'installUpdate') { if (updater && update.state === 'ready') { core?.shutdown(); updater.quitAndInstall(false, true); } return; }
+    if (m && m.type === 'clipboardWrite') { require('electron').clipboard.writeText(String(m.text || '')); return; } // works without window focus, unlike navigator.clipboard
     if (m && m.type === 'checkUpdate') { if (updater) updater.checkForUpdates().catch(() => {}); else sendUpdate(); return; }
+    if (m && (m.type === 'saveExport' || m.type === 'captureExport')) { saveExport(m).catch((e) => toUI({ type: 'toast', text: 'Export failed: ' + e.message })); return; }
     core.handle(m); } catch (e) { console.error(e); } });
+// Figure exports: the page sends text (SVG/CSV/JSON) or a PNG, or asks for a screen capture of a rect; the user picks where to save.
+const EXPORT_TYPES = { png: ['PNG image', 'png'], svg: ['SVG image', 'svg'], csv: ['CSV data', 'csv'], json: ['JSON data', 'json'] };
+async function saveExport(m) {
+  if (!win || win.isDestroyed()) return;
+  const { dialog } = require('electron'), fs = require('fs');
+  let buf;
+  if (m.type === 'captureExport') {
+    const r = { x: Math.max(0, m.x | 0), y: Math.max(0, m.y | 0), width: Math.max(1, m.w | 0), height: Math.max(1, m.h | 0) };
+    buf = (await win.webContents.capturePage(r)).toPNG();
+  } else buf = m.base64 != null ? Buffer.from(String(m.base64), 'base64') : Buffer.from(String(m.text || ''), 'utf8');
+  const name = path.basename(String(m.name || 'figure')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || 'figure';
+  const t = EXPORT_TYPES[m.kind] || EXPORT_TYPES[path.extname(name).slice(1)] || ['File', '*'];
+  const res = await dialog.showSaveDialog(win, { title: 'Export figure', defaultPath: path.join(app.getPath('downloads'), name), filters: [{ name: t[0], extensions: [t[1]] }] });
+  if (res.canceled || !res.filePath) return;
+  try { fs.writeFileSync(res.filePath, buf); toUI({ type: 'toast', text: 'Exported ' + path.basename(res.filePath) }); }
+  catch (e) { toUI({ type: 'toast', text: 'Export failed: ' + e.message }); }
+}
 app.on('window-all-closed', () => { core?.shutdown(); app.quit(); });

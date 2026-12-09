@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path'), https = require('https');
 const { execFile } = require('child_process');
 const { Diffs } = require('./diffs');
 
-const MULTI = ['activity', 'github', 'diff'];          // element kinds that link to many groups/workers
+const MULTI = ['activity', 'github', 'diff', 'folder', 'instruct', 'code']; // element kinds that link to many groups/workers
 const MAX_EVENTS = 400;
 
 function plain(t) { return String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim(); }
@@ -26,7 +26,7 @@ function parseRemote(u) { const m = /github\.com[:/]+([^/\s]+)\/([^/\s]+?)(?:\.g
 
 class Hub {
   constructor(core) {
-    this.core = core; this.events = []; this.prev = new Map(); this.roots = new Map(); this.repos = {}; this.busy = new Set(); this.lastGit = 0; this.diffs = new Diffs(this, process.env.ASTERRIS_HOME);
+    this.core = core; this.events = []; this.inbox = new Map(); this.prev = new Map(); this.roots = new Map(); this.repos = {}; this.busy = new Set(); this.lastGit = 0; this.diffs = new Diffs(this, process.env.ASTERRIS_HOME);
   }
   // ---------- events ----------
   ev(w, type, text, extra) {
@@ -36,8 +36,38 @@ class Hub {
   onSent(w, q) { // a queued prompt was typed into a worker
     if (q.kind === 'user') this.ev(w, 'task', q.display || q.text);
     else if (q.kind === 'msg') {} // logged when routed
+    // inbox: whatever it was working on before is finished; a message from a worker is now being worked on
+    const box = this.inbox.get(w.m.id) || [];
+    for (const it of box) if (it.status === 'working' || it.status === 'needs') { it.status = 'done'; it.doneAt = Date.now(); }
+    const it = q.mid && box.find((x) => x.id === q.mid); if (it) { it.status = 'working'; it.sentAt = Date.now(); }
   }
+  // ---------- inbox: messages a worker got from other workers, classified, with their progress ----------
+  // type: "info" (a question / information request), "task" (asks it to do something), "update" (a report or reply)
+  classify(text) {
+    const t = String(text || '').trim(), l = t.toLowerCase();
+    if (/^(done|finished|completed|fixed|update|status|fyi|heads[- ]up|thanks|thank you|ok\b|okay|got it|noted|here (is|are)|i('ve| have) (finished|done|completed|pushed|deployed|fixed|added|updated))/.test(l) || /^(re:|reply:)/.test(l)) return 'update';
+    const verb = '(implement|fix|create|add|build|write|run|update|refactor|deploy|test|review|change|remove|delete|make|set ?up|investigate|look into|handle|take over|start|finish|merge|push|commit|generate|draft|prepare|migrate|rename|move|install|configure|debug|optimi[sz]e|clean ?up|document|check (out|in)|send)';
+    if (new RegExp('^(please |pls |can you |could you |would you |go ahead and |next,? |now,? )?' + verb + '\\b').test(l) || new RegExp('\\b(please|pls)\\b[^.?!]{0,40}\\b' + verb + '\\b').test(l)) return 'task';
+    if (/\?\s*$/.test(t) || /^(what|which|where|when|who|why|how|is|are|does|do|did|can you (tell|share|confirm|check|explain)|could you (tell|confirm|explain)|any idea|let me know|tell me|what's|whats)\b/.test(l)) return 'info';
+    return /\?/.test(t) ? 'info' : 'task';
+  }
+  inboxAdd(r, from, text) {
+    const box = this.inbox.get(r.m.id) || []; this.inbox.set(r.m.id, box);
+    const it = { id: Math.random().toString(36).slice(2, 10), from: from.m.name, fromId: from.m.id, text: text.slice(0, 2000), type: this.classify(text), at: Date.now(), status: 'queued' };
+    box.push(it); if (box.length > 30) box.splice(0, box.length - 30); return it;
+  }
+  inboxTick() { // progress follows the receiving worker: working -> needs your approval -> done
+    const now = Date.now();
+    for (const w of this.core.workers) for (const it of this.inbox.get(w.m.id) || []) {
+      if (it.status !== 'working' && it.status !== 'needs') continue;
+      if (w.state === 'NeedsInput') it.status = 'needs';
+      else if (w.state === 'Busy') it.status = 'working';
+      else if ((w.state === 'Idle' || w.state === 'Exited' || w.state === 'Shell') && now - (it.sentAt || 0) > 2500) { it.status = 'done'; it.doneAt = now; }
+    }
+  }
+  inboxOf(w) { return (this.inbox.get(w.m.id) || []).slice(-12); }
   afterTick() { // detect state transitions
+    this.inboxTick();
     const now0 = Date.now();
     for (const w of this.core.workers) {
       const id = w.m.id, was = this.prev.get(id), now = w.state;
@@ -69,6 +99,9 @@ class Hub {
   }
   groups() { const o = {}; for (const e of this.core.elements) if (e.kind === 'group') o[e.id] = this.members(e).map((w) => w.m.id); return o; }
   groupOf(w) { return this.core.elements.filter((e) => e.kind === 'group' && this.members(e).includes(w)); }
+  // GitHub and Diff cards connect to folder nodes only: the repos they show are the ones those folders are in
+  folders(el) { return ((el.config && el.config.targets) || []).map((id) => this.core.elements.find((e) => e.id === id && e.kind === 'folder' && e.config && e.config.path && !this.core.unsafeFolder(path.resolve(e.config.path)))).filter(Boolean); } // never folders holding Asterris' own data
+  repoRoots(el) { return this.folders(el).map((f) => this.roots.get(path.resolve(f.config.path))).filter(Boolean); }
   targets(el) { // workers an activity/github element covers
     const out = new Set();
     for (const id of (el.config && el.config.targets) || []) {
@@ -92,9 +125,20 @@ class Hub {
         try { o = JSON.parse(fs.readFileSync(fp, 'utf8')); fs.unlinkSync(fp); } catch { continue; }
         const text = String(o.text || o.message || '').trim(); if (!text) continue;
         const names = [].concat(o.to || []).map((x) => String(x).trim().toLowerCase());
-        let to = names.includes('all') || names.includes('group') ? this.peersOf(w) : this.core.workers.filter((x) => x !== w && (names.includes(x.m.name.toLowerCase()) || names.includes(x.m.id)));
-        if (!to.length) { this.ev(w, 'msg-fail', `Couldn't deliver to ${names.join(', ') || '(nobody)'}: ${text}`); continue; }
-        for (const r of to) r.queue.push({ kind: 'msg', text: `[Asterris] Message from "${w.m.name}": ${text}\n(Reply by writing {"to":"${w.m.name}","text":"..."} to ${path.join(r.busDir, 'outbox')}/<any>.json)` });
+        // Guardrail: a worker can only message workers it is linked to or grouped with (or one the user @mentioned to it recently).
+        const peers = this.peersOf(w), open = this.core.settings.connectedOnlyMessages === false;
+        const ok = (x) => open || peers.includes(x) || ((w.mentionOk && w.mentionOk.get(x.m.id)) || 0) > Date.now();
+        const named = names.includes('all') || names.includes('group') ? peers : this.core.workers.filter((x) => x !== w && (names.includes(x.m.name.toLowerCase()) || names.includes(x.m.id)));
+        const to = named.filter(ok), blocked = named.filter((x) => !ok(x));
+        if (blocked.length) {
+          const who = blocked.map((x) => x.m.name).join(', ');
+          this.ev(w, 'msg-blocked', `Blocked a message to ${who}: they aren't connected. Link them on the canvas to allow it.`, { toIds: blocked.map((x) => x.m.id) });
+          this.core.toast(`Blocked: ${w.m.name} tried to message ${who}, but they aren't connected. Link them on the canvas to allow it.`);
+          w.queue.push({ kind: 'note', text: `[Asterris] Your message to ${who} was not delivered: you are not connected to ${blocked.length > 1 ? 'them' : 'that worker'} on the canvas. Only the user can connect workers. ${peers.length ? 'You can message: ' + peers.map((p) => p.m.name).join(', ') + '.' : 'You are not connected to any workers.'}` });
+        }
+        if (!to.length) { if (!blocked.length) this.ev(w, 'msg-fail', `Couldn't deliver to ${names.join(', ') || '(nobody)'}: ${text}`); continue; }
+        const intro = (w.introUntil || 0) > Date.now() || to.some((r) => (r.introUntil || 0) > Date.now()); // a hello between workers introduced together
+        for (const r of to) r.queue.push({ kind: 'msg', intro, mid: intro ? undefined : this.inboxAdd(r, w, text).id, text: `[Asterris] Message from "${w.m.name}": ${text}\n(Reply by writing {"to":"${w.m.name}","text":"..."} to ${path.join(r.busDir, 'outbox')}/<any>.json)` });
         this.ev(w, 'msg', text, { to: to.map((r) => r.m.name), toIds: to.map((r) => r.m.id) });
       }
     }
@@ -171,13 +215,15 @@ class Hub {
   withMentions(w, text) {
     const hits = this.core.workers.filter((x) => x !== w && new RegExp('@"?' + x.m.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"?(?![\\w-])', 'i').test(text));
     if (!hits.length) return text;
+    // the user named these workers in a prompt to w: allow w to message them for the next 30 minutes even if they aren't linked
+    w.mentionOk = w.mentionOk || new Map(); hits.forEach((x) => w.mentionOk.set(x.m.id, Date.now() + 30 * 60000));
     return text + '\n\n[Asterris] Workers mentioned: ' + hits.map((x) => `"${x.m.name}" (${x.state.toLowerCase()}, working in ${x.m.cwd})`).join('; ') +
       `. To message them, write {"to":"<name>","text":"..."} as a .json file into ${path.join(w.busDir, 'outbox')}.`;
   }
   introExtra(w) {
     const peers = this.peersOf(w).map((p) => p.m.name), grp = this.groupOf(w).map((g) => g.title || 'Group');
     return `\nIf a browser card is linked to you (kind "browser" in index.json), write {"url":"..."} to <its id>.json to change what it shows, and {"reload":true} to refresh it after you rebuild or change anything it displays.` +
-      `\nTo message another worker, write a JSON file into ${path.join(w.busDir, 'outbox')}: {"to":"<worker name>" (or "all" for everyone you're connected to),"text":"..."}. Messages to you arrive as prompts starting with [Asterris] Message from.` +
+      `\nTo message another worker, write a JSON file into ${path.join(w.busDir, 'outbox')}: {"to":"<worker name>" (or "all" for everyone you're connected to),"text":"..."}. You can only message workers the user has connected you to; messages to anyone else are blocked. Write these files with your file-writing tool, not shell commands. Don't send greetings or introductions; message other workers only when you have something for them. Messages to you arrive as prompts starting with [Asterris] Message from.` +
       (grp.length ? ` You are in group: ${grp.join(', ')}.` : '') + (peers.length ? ` You can message: ${peers.join(', ')}.` : '');
   }
   // ---------- git / GitHub ----------
@@ -193,8 +239,12 @@ class Hub {
   pollGit() {
     const now = Date.now(); if (now - this.lastGit < 5000) return; this.lastGit = now; this.diffs.poll();
     const wanted = new Set();
-    for (const el of this.core.elements) if (el.kind === 'github') this.targets(el).forEach((w) => wanted.add(w));
-    for (const w of wanted) this.rootOf(w.m.cwd).then((root) => { if (root) this.refreshRepo(root); }).catch(() => {});
+    for (const el of this.core.elements) if ((el.kind === 'github' || el.kind === 'diff') && !this.core.elsewhere(el.boardId)) {
+      const t = (el.config && el.config.targets) || [], keep = t.filter((id) => this.core.elements.some((e) => e.id === id && e.kind === 'folder'));
+      if (keep.length !== t.length) { el.config.targets = keep; this.core.lastJson = ''; this.core.save(); } // older cards linked workers/groups directly
+      if (el.kind === 'github') this.folders(el).forEach((f) => wanted.add(path.resolve(f.config.path)));
+    }
+    for (const p of wanted) this.rootOf(p).then((root) => { if (root) this.refreshRepo(root); }).catch(() => {});
   }
   async refreshRepo(root, force) {
     if (this.busy.has(root)) return; const cur = this.repos[root] || {};
@@ -228,7 +278,9 @@ class Hub {
   gitState() {
     const byWorker = {};
     for (const w of this.core.workers) { const r = this.roots.get(w.m.cwd); if (r) byWorker[w.m.id] = r; }
-    return { byWorker, repos: this.repos };
+    const byFolder = {};
+    for (const e of this.core.elements) if (e.kind === 'folder' && e.config && e.config.path) { const r = this.roots.get(path.resolve(e.config.path)); if (r) byFolder[e.id] = r; }
+    return { byWorker, byFolder, repos: this.repos };
   }
   // folder browser for the "new worker" picker; replies only to the request id
   listDir(r) {
@@ -249,14 +301,27 @@ class Hub {
   handle(r) {
     if (r.type === 'targetToggle') {
       const el = this.core.elements.find((e) => e.id === r.id); if (!el || !MULTI.includes(el.kind) || !r.target || r.target === el.id) return true;
+      if ((el.kind === 'github' || el.kind === 'diff' || el.kind === 'code') && !this.core.elements.some((e) => e.id === r.target && e.kind === 'folder')) { this.core.toast((el.kind === 'github' ? 'GitHub cards' : el.kind === 'code' ? 'Code windows' : 'Code changes cards') + ' connect to folder nodes only'); return true; }
+      if (el.kind === 'code' && r.add !== false && !(el.config.targets || []).includes(r.target)) el.config.targets = []; // a code window saves into one folder: the newest link replaces the old
       el.config = el.config || {}; const t = el.config.targets = el.config.targets || [];
       const i = t.indexOf(r.target); if (i >= 0 && !r.add) t.splice(i, 1); else if (i < 0) t.push(r.target);
+      if (el.kind === 'folder') { const md = el.config.modes = el.config.modes || {}; if (t.includes(r.target)) md[r.target] = md[r.target] || 'rw'; else delete md[r.target]; }
+      if (el.kind === 'code' && this.core.code) this.core.code.linked(el, r.target, t.includes(r.target)); // connect = save into that folder, disconnect = becomes a copy
       return true;
+    }
+    if (r.type === 'folderMode') { // read & write <-> read only for one worker/group connected to a folder node
+      const el = this.core.elements.find((e) => e.id === r.id && e.kind === 'folder'); if (!el || !(el.config.targets || []).includes(r.target)) return true;
+      el.config.modes = { ...(el.config.modes || {}), [r.target]: r.mode === 'r' ? 'r' : 'rw' }; return true;
+    }
+    if (r.type === 'folderPath') { // the user picked the folder a folder node points at
+      const el = this.core.elements.find((e) => e.id === r.id && e.kind === 'folder'); if (!el || !r.path) return true;
+      const p = path.resolve(String(r.path)); if (this.core.unsafeFolder(p)) { this.core.toast(`Can't use ${p}: it contains Asterris' own data. Pick a project folder inside it.`); return true; }
+      el.config = { ...(el.config || {}), path: p }; if (!el.title || el.title === 'Folder') el.title = path.basename(p) || p; return true;
     }
     if (r.type === 'listDir') { this.listDir(r); return 'noSave'; }
     if (r.type === 'diffGet') { this.diffs.get(r); return 'noSave'; }
-    if (r.type === 'diffSnapshot') { const el = this.core.elements.find((e) => e.id === r.id); if (el) this.targets(el).forEach((w) => { const root = this.roots.get(w.m.cwd); if (root) this.diffs.checkpoint(root, 'Snapshot', 'you', 'manual'); }); return 'noSave'; }
-    if (r.type === 'gitRefresh') { const el = this.core.elements.find((e) => e.id === r.id); if (el) this.targets(el).forEach((w) => this.rootOf(w.m.cwd, true).then((root) => root && this.refreshRepo(root, true))); return true; }
+    if (r.type === 'diffSnapshot') { const el = this.core.elements.find((e) => e.id === r.id); if (el) new Set(this.repoRoots(el)).forEach((root) => this.diffs.checkpoint(root, 'Snapshot', 'you', 'manual')); return 'noSave'; }
+    if (r.type === 'gitRefresh') { const el = this.core.elements.find((e) => e.id === r.id); if (el) this.folders(el).forEach((f) => this.rootOf(path.resolve(f.config.path), true).then((root) => root && this.refreshRepo(root, true))); return true; }
     return false;
   }
 }

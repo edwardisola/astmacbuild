@@ -1,7 +1,7 @@
 (function(){
 'use strict';
 var PAL=['var(--accent)','var(--ok)','var(--warn)','var(--bad)','#60a5fa','#c084fc','#2dd4bf','#f472b6'];
-var ICON={chart:'▓',figure:'▣',browser:'◎',note:'✎',file:'▤',data:'▦',group:'⬚',activity:'◷',github:'⎇',diff:'±'};
+var ICON={instruct:'✦',chart:'▓',figure:'▣',browser:'◎',note:'✎',file:'▤',data:'▦',group:'⬚',activity:'◷',github:'⎇',diff:'±',folder:'🗀'};
 var NS='http://www.w3.org/2000/svg';
 var cards={};        // id -> {root,body,head,title,bind,sig,bodySig,el}
 var local={};        // id -> element (latest known)
@@ -38,7 +38,8 @@ function build(){
   window.addEventListener('mousemove',function(e){if(!ps)return;pan.x=ps.px+e.clientX-ps.x;pan.y=ps.py+e.clientY-ps.y;applyPan();});
   window.addEventListener('mouseup',function(){if(ps){ps=null;view.classList.remove('panning');}});
   view.addEventListener('wheel',function(e){
-    if(e.target.closest&&e.target.closest('.cv-note textarea,.cv-fig,.nd-out,.nd-chat,.nd-dlg,.cv-file,.cv-data'))return;
+    if(e.target.closest&&e.target.closest('textarea,select,.cv-note,.cv-fig,.nd-out,.nd-chat,.nd-dlg,.cv-file,.cv-data,.nd-term,.sh-pop'))return;
+    if(scrollsInside(e.target))return; // the wheel scrolls whatever scrollable box is under the cursor (message box, panels, lists...)
     var vr=view.getBoundingClientRect(),cx=e.clientX-vr.left,cy=e.clientY-vr.top,z2=Math.min(3,Math.max(0.15,zoom*Math.exp(-e.deltaY*0.0015)));
     var wx=(cx-pan.x)/zoom,wy=(cy-pan.y)/zoom;zoom=z2;pan.x=cx-wx*zoom;pan.y=cy-wy*zoom;applyPan();e.preventDefault();},{passive:false});
   if(window.ResizeObserver)new ResizeObserver(function(){queueBounds();}).observe(view);
@@ -46,11 +47,23 @@ function build(){
   setInterval(function(){queueBounds(false);},400); // catches tab visibility flips
   return true;
 }
+// is there a box between the target and the canvas that can scroll (has more content than fits, and overflow auto/scroll)?
+function scrollsInside(t){
+  for(var n=t;n&&n!==view&&n!==world&&n.nodeType===1;n=n.parentElement){
+    var cs=getComputedStyle(n);
+    if((n.scrollHeight>n.clientHeight+1&&/(auto|scroll)/.test(cs.overflowY))||(n.scrollWidth>n.clientWidth+1&&/(auto|scroll)/.test(cs.overflowX)))return true;
+  }
+  return false;
+}
 var viewTimer=0;function saveView(){clearTimeout(viewTimer);viewTimer=setTimeout(function(){post_({type:'boardView',id:window.AsterisBoard?AsterisBoard():'main',x:Math.round(pan.x),y:Math.round(pan.y),z:Math.round(zoom*1000)/1000});},600);}
 function applyPan(){saveView();
-  // zoomed out past legibility: workers fade into solid colour blocks (dissolves between ~0.6 and ~0.35 zoom)
-  if(view){var lod=Math.max(0,Math.min(1,(0.6-zoom)/0.25));view.style.setProperty('--lod',lod.toFixed(3));view.style.setProperty('--iz',(1/zoom).toFixed(3));
-    view.classList.toggle('lod-on',lod>0.01);view.classList.toggle('lod-full',lod>0.97);}
+  // zoomed out past legibility: workers fade into solid colour blocks over a short range (~0.42 to ~0.32 zoom), after the light level
+  var VS=(window.AsterisState&&AsterisState.settings)||{},lz=(+VS.colourBlockZoomPct||42)/100,pz=(+VS.puckZoomPct||20)/100;
+  if(view){var lod=VS.colourBlocks===false?0:Math.max(0,Math.min(1,(lz-zoom)/0.1));view.style.setProperty('--lod',lod.toFixed(3));view.style.setProperty('--iz',(1/zoom).toFixed(3));
+    view.classList.toggle('lod-on',lod>0.01);view.classList.toggle('lod-full',lod>0.97);
+    // fully zoomed out: everything collapses into little pucks and links become straight centre-to-centre lines
+    var pk=view.classList.contains('puck'),pk2=VS.pucks!==false&&(pk?zoom<pz+0.03:zoom<=pz);
+    if(pk2!==pk){view.classList.toggle('puck',pk2);if(window.AsterisNodes&&AsterisNodes.redraw)AsterisNodes.redraw();queueBounds(true);}}
   world.style.transform='translate('+pan.x+'px,'+pan.y+'px) scale('+zoom+')';
   view.style.backgroundPosition=pan.x+'px '+pan.y+'px';var gs=24*zoom;while(gs<20)gs*=2;while(gs>48&&zoom>1)gs/=2; // dot spacing doubles as you zoom out, so the grid never turns into mush
   view.style.backgroundSize=gs+'px '+gs+'px';view.style.backgroundPosition=(pan.x%gs)+'px '+(pan.y%gs)+'px';
@@ -58,7 +71,7 @@ function applyPan(){saveView();
 }
 function markSel(){for(var id in cards)cards[id].root.classList.toggle('sel',id===selId);}
 
-var DIMS={chart:[420,280,'Chart'],figure:[360,260,'Figure'],browser:[520,360,'Browser'],note:[260,200,'Note'],data:[480,300,'Data'],group:[820,560,'Group'],activity:[380,460,'Activity'],github:[420,500,'GitHub'],diff:[860,560,'Diff']};
+var DIMS={code:[600,440,'Untitled'],instruct:[360,300,'Instructions'],chart:[420,280,'Chart'],figure:[360,260,'Figure'],browser:[520,360,'Browser'],note:[260,200,'Note'],data:[480,300,'Data'],group:[820,560,'Group'],activity:[380,460,'Activity'],github:[420,500,'GitHub'],diff:[860,560,'Diff'],folder:[340,180,'Folder']};
 var placing=null;
 function cancelPlace(){if(!placing)return;placing.ghost.remove();window.removeEventListener('mousemove',placing.mv,true);window.removeEventListener('mousedown',placing.md,true);window.removeEventListener('keydown',placing.kd,true);view&&view.classList.remove('placing');placing=null;}
 /* Click "+ Kind", then click on the canvas to drop it there (Esc cancels). Nothing appears until the second click. */
@@ -86,13 +99,16 @@ function create(kind,x,y){
   if(kind==='browser')el.config={url:'https://www.bing.com'};
   if(kind==='note')el.data={text:''};
   if(kind==='activity'||kind==='github'||kind==='diff')el.config={targets:[]};
+  if(kind==='folder'){el.config={path:'',targets:[],modes:{}};setTimeout(function(){if(window.AsterisFolder)AsterisFolder.open(function(p){if(p)post_({type:'folderPath',id:el.id,path:p});},{folderOnly:true});},60);}
+  if(kind==='instruct')el.config={targets:[],text:'',file:'',params:{}}; // user context + settings for connected workers (ui/instruct.js)
   if(kind==='data')el.data={headers:['A','B','C'],rows:[['','',''],['','',''],['','','']]};
   upsert(el);syncCards([el],true);
 }
 
 /* ---------- cards ---------- */
 function geom(c,el){var s=c.root.style,col=el.kind==='group'&&el.config&&el.config.collapsed;s.left=el.x+'px';s.top=el.y+'px';
-  s.width=(col?Math.min(el.w,320):el.w)+'px';s.height=(col?76:el.h)+'px';c.root.classList.toggle('collapsed',!!col);if(c.gtog)c.gtog.textContent=col?'▸':'▾';}
+  s.width=(col?Math.min(el.w,320):el.w)+'px';s.height=(col?76:el.h)+'px';c.root.classList.toggle('collapsed',!!col);
+  c.root.classList.toggle('linked',!!(el.config&&el.config.linkOf));if(el.config&&el.config.linkOf)c.root.title='Linked copy: shows the original figure’s data; move, resize, freeze or delete it freely';else c.root.removeAttribute('title');if(c.gtog)c.gtog.textContent=col?'▸':'▾';}
 function makeCard(el){
   var root=mk('div','cv-card k-'+el.kind);root.dataset.id=el.id;var head=mk('div','cv-head'),ico=mk('span','cv-ico',ICON[el.kind]||'?');
   var title=mk('input','cv-title');title.value=el.title||'';
@@ -220,7 +236,9 @@ function noteKeys(e,ta){
 }
 
 function paintBody(c,el){
+  if(el.kind==='code'&&window.AsterisCode){window.AsterisCode.paint(c,el);return;} // code editor node (code.js)
   if(el.kind==='file'&&window.AsterisDocs){window.AsterisDocs.paint(c,el);return;}
+  if(el.kind==='instruct'&&window.AsterisInstruct){AsterisInstruct.paint(c,el);return;}
   if(window.AsterisPanels&&AsterisPanels.has(el.kind)){AsterisPanels.paint(c,el);return;}
   var k=el.kind,sig;
   if(k==='browser'){
@@ -247,9 +265,10 @@ function paintBody(c,el){
     if(document.activeElement!==ta2&&ta2.value!==txt)ta2.value=txt;
     return;
   }
+  if((k==='chart'||k==='figure')&&window.AsterisFigures)AsterisFigures.head(c,el); // live/frozen toggle + export
   sig=k+'|'+el.w+'x'+el.h+'|'+JSON.stringify(el.data)+'|'+JSON.stringify(el.config||{});
   if(c.bodySig===sig)return;c.bodySig=sig;
-  var d=el.data;
+  var d=window.AsterisFigures?AsterisFigures.dataOf(el):el.data; // a frozen figure shows its snapshot
   if(k==='chart'||k==='figure'){ // one Figure tool: the worker's data decides whether it is a chart (labels/series) or an svg/image/text figure
     if(d&&(d.series||d.labels))c.body.innerHTML=chartHTML(d,el.w,el.h-30,(el.config&&el.config.chartType)||d.chartType||'line',el.config);
     else paintFigure(c.body,d);
@@ -431,7 +450,7 @@ function sendBounds(){
   if(!view)return;
   var shown=view.offsetParent!==null&&view.getClientRects().length>0,vr=shown?view.getBoundingClientRect():null;
   for(var id in cards){var c=cards[id];if(c.el.kind!=='browser'||!c.ph)continue;
-    var r=c.ph.getBoundingClientRect(),vis=!!shown&&r.width>2&&r.height>2&&r.right>vr.left&&r.left<vr.right&&r.bottom>vr.top&&r.top<vr.bottom;
+    var r=c.ph.getBoundingClientRect(),vis=!!shown&&!view.classList.contains('puck')&&r.width>2&&r.height>2&&r.right>vr.left&&r.left<vr.right&&r.bottom>vr.top&&r.top<vr.bottom;
     // clip to the viewport of the board so the native overlay never covers toolbar/chat
     var x=r.left,y=r.top,w=r.width,h=r.height;
     if(vis){var l=Math.max(x,vr.left),t=Math.max(y,vr.top),rr=Math.min(x+w,vr.right),bb=Math.min(y+h,vr.bottom);x=l;y=t;w=rr-l;h=bb-t;}

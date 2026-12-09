@@ -2,7 +2,7 @@
    Link an Activity or GitHub card by dragging from its edge onto a worker or a group (drag again to unlink, or click the line). */
 (function () {
 'use strict';
-var KINDS = { group: 1, activity: 1, github: 1, diff: 1 };
+var KINDS = { group: 1, activity: 1, github: 1, diff: 1, folder: 1 };
 var COLORS = ['#d97757', '#0d99ff', '#9747ff', '#14ae5c', '#ffa629', '#f24822', '#00b5ce'];
 function post_(m) { try { chrome.webview.postMessage(m); } catch (e) { } }
 function mk(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
@@ -16,6 +16,13 @@ function targetsOf(el) { // -> {workers:[...], groups:[...]}
     else if (G[t]) { var g = els.filter(function (e) { return e.id === t; })[0]; gs.push({ id: t, title: (g && g.title) || 'Group', members: G[t] }); G[t].forEach(function (id) { if (W[id]) ws[id] = W[id]; }); }
   });
   return { workers: Object.keys(ws).map(function (k) { return ws[k]; }), groups: gs };
+}
+function foldersOf(el) { // GitHub / Diff cards: the folder nodes they connect to, each with the workers that folder is given to
+  var els = S().elements || [], W = workerMap(), G = S().groups || {};
+  return ((el.config && el.config.targets) || []).map(function (t) { return els.filter(function (e) { return e.id === t && e.kind === 'folder'; })[0]; }).filter(Boolean).map(function (f) {
+    var ws = {}; ((f.config && f.config.targets) || []).forEach(function (t) { if (W[t]) ws[t] = W[t]; else if (G[t]) G[t].forEach(function (id) { if (W[id]) ws[id] = W[id]; }); });
+    return { id: f.id, name: f.title || 'Folder', workers: Object.keys(ws).map(function (k) { return ws[k]; }) };
+  });
 }
 function plain(t) { return String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim(); }
 function lastSay(w) { var c = w.chat || []; for (var i = c.length - 1; i >= 0; i--) if (c[i].role === 'assistant') { var p = plain(c[i].text), m = /^(.{15,200}?[.!?])(\s|$)/.exec(p); return m ? m[1] : p.slice(0, 160); } return ''; }
@@ -40,8 +47,39 @@ function paintGroup(c, el) {
   c.body.appendChild(tag);
 }
 
+/* ---------- Folder: gives the workers/groups it is connected to access to one folder ---------- */
+var CONFINE = { sandbox: ['OS sandbox', 'The operating system blocks this agent from writing outside its folders. It asks before anything else.'],
+  rules: ['asks outside', 'The agent\'s own permission rules keep it to its folders: it asks you before touching anything else.'],
+  none: ['not enforced', 'Asterris tells this agent which folders to use, but this agent CLI has no way for Asterris to enforce it.'] };
+function paintFolder(c, el) {
+  var cfg = el.config || {}, W = workerMap(), G = S().groups || {}, els = S().elements || [], modes = cfg.modes || {}, tg = cfg.targets || [];
+  var sig = 'f|' + (cfg.path || '') + '|' + JSON.stringify(modes) + '|' + tg.map(function (t) { var w = W[t]; return t + (w ? w.name + w.confine : (G[t] || []).length); }).join(',');
+  if (c.pnSig === sig) return; c.pnSig = sig; c.body.textContent = '';
+  var wrap = mk('div', 'pn-fold'), top = mk('div', 'pn-fpath');
+  top.appendChild(mk('span', 'pn-fp', cfg.path || 'No folder chosen'));
+  var pick = mk('button', 'pn-fbtn', cfg.path ? 'Change…' : 'Choose folder…');
+  pick.onmousedown = function (e) { e.stopPropagation(); };
+  pick.onclick = function () { if (window.AsterisFolder) AsterisFolder.open(function (p) { if (p) post_({ type: 'folderPath', id: el.id, path: p }); }, { folderOnly: true, start: cfg.path }); };
+  top.appendChild(pick); wrap.appendChild(top);
+  if (!tg.length) { wrap.appendChild(mk('div', 'pn-empty sm', 'Drag from this card’s edge onto a worker or group to give it access to this folder. Workers can’t reach folders that aren’t connected to them.')); c.body.appendChild(wrap); return; }
+  var list = mk('div', 'pn-flist');
+  tg.forEach(function (t) {
+    var w = W[t], g = !w && els.filter(function (e) { return e.id === t && e.kind === 'group'; })[0]; if (!w && !g) return;
+    var r = mk('div', 'pn-frow'), nm = mk('span', 'pn-fname', w ? w.name : '⬚ ' + (g.title || 'Group') + ' (' + (G[t] || []).length + ')');
+    var sel = mk('select', 'pn-fmode'); [['rw', 'Read & write'], ['r', 'Read only']].forEach(function (o) { var op = mk('option', null, o[1]); op.value = o[0]; sel.appendChild(op); });
+    sel.value = modes[t] === 'r' ? 'r' : 'rw'; sel.onmousedown = function (e) { e.stopPropagation(); };
+    sel.onchange = function () { post_({ type: 'folderMode', id: el.id, target: t, mode: sel.value }); };
+    r.append(nm, sel);
+    if (w) { var cf = CONFINE[w.confine] || CONFINE.none, b = mk('span', 'pn-fconf c-' + (w.confine || 'none'), cf[0]); b.title = cf[1]; r.appendChild(b); }
+    var x = mk('button', 'pn-fx', '×'); x.title = 'Remove access'; x.onmousedown = function (e) { e.stopPropagation(); };
+    x.onclick = function () { post_({ type: 'targetToggle', id: el.id, target: t, add: false }); };
+    r.appendChild(x); list.appendChild(r);
+  });
+  wrap.appendChild(list); if (window.AsterisFolderStats) AsterisFolderStats(wrap, el); c.body.appendChild(wrap); // access telemetry (ui/telemetry.js keeps it current)
+}
+
 /* ---------- Activity ---------- */
-var ICO = { task: '→', done: '✓', needs: '!', busy: '●', exit: '■', msg: '✉', 'msg-fail': '✕' };
+var ICO = { task: '→', done: '✓', needs: '!', busy: '●', exit: '■', msg: '✉', 'msg-fail': '✕', 'msg-blocked': '⛔' };
 function paintActivity(c, el) {
   var T = targetsOf(el), ids = {}; T.workers.forEach(function (w) { ids[w.id] = 1; });
   var evs = (S().events || []).filter(function (e) { return ids[e.wid] || (e.toIds || []).some(function (x) { return ids[x]; }); });
@@ -76,7 +114,7 @@ function paintActivity(c, el) {
     var row = mk('div', 'pn-ev t-' + e.type + (e.type === 'needs' && e.resolved ? ' resolved' : '')), ic = mk('span', 'pn-ic', ICO[e.type] || '·'), tx = mk('div', 'pn-tx');
     var who = mk('b', null, e.who);
     if (e.type === 'msg') { tx.append(who, document.createTextNode(' → '), mk('b', null, (e.to || []).join(', ')), mk('div', 'pn-body', e.text)); }
-    else tx.append(who, mk('span', 'pn-verb', { task: ' got a task', done: ' finished', needs: e.resolved ? ' was waiting · answered' : ' needs you', busy: ' started', exit: ' exited', 'msg-fail': ' message failed' }[e.type] || ''), e.type === 'busy' || e.type === 'exit' ? '' : mk('div', 'pn-body', e.text));
+    else tx.append(who, mk('span', 'pn-verb', { task: ' got a task', done: ' finished', needs: e.resolved ? ' was waiting · answered' : ' needs you', busy: ' started', exit: ' exited', 'msg-fail': ' message failed', 'msg-blocked': ' message blocked' }[e.type] || ''), e.type === 'busy' || e.type === 'exit' ? '' : mk('div', 'pn-body', e.text));
     row.append(ic, tx, mk('span', 'pn-t', ago(e.t))); row.title = new Date(e.t).toLocaleString(); feed.appendChild(row);
   });
   wrap.appendChild(feed); body.appendChild(wrap); feed.scrollTop = st;
@@ -87,16 +125,16 @@ function paintActivity(c, el) {
 function ciIcon(r) { if (r.status !== 'completed') return ['◌', 'run']; return r.conclusion === 'success' ? ['✓', 'ok'] : r.conclusion === 'failure' ? ['✕', 'bad'] : r.conclusion === 'cancelled' ? ['⊘', 'dim'] : ['•', 'dim']; }
 function link(href, txt, cls) { var a = mk('a', cls, txt); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.onmousedown = function (e) { e.stopPropagation(); }; return a; }
 function paintGithub(c, el) {
-  var T = targetsOf(el), G = S().git || {}, by = G.byWorker || {}, repos = G.repos || {}, roots = {}, order = [];
-  T.workers.forEach(function (w) { var r = by[w.id]; if (!r) return; if (!roots[r]) { roots[r] = []; order.push(r); } roots[r].push(w); });
-  var noRepo = T.workers.filter(function (w) { return !by[w.id]; });
+  var F = foldersOf(el), G = S().git || {}, bf = G.byFolder || {}, repos = G.repos || {}, roots = {}, order = [], T = { workers: F };
+  F.forEach(function (f) { var r = bf[f.id]; if (!r) return; if (!roots[r]) { roots[r] = []; order.push(r); } f.workers.forEach(function (w) { if (roots[r].indexOf(w) < 0) roots[r].push(w); }); });
+  var noRepo = F.filter(function (f) { return !bf[f.id]; });
   var sig = 'gh|' + order.map(function (r) { var i = repos[r] || {}; return r + (i.at || 0) + roots[r].map(function (w) { return w.name; }).join(); }).join(';') + '|' + noRepo.map(function (w) { return w.id; }).join() + '|' + Math.floor(Date.now() / 30000) + '|' + !!(S().settings || {}).githubToken;
   if (c.pnSig === sig) return; c.pnSig = sig;
   var body = c.body, keep = body.querySelector('.pn-feed'), st = keep ? keep.scrollTop : 0; body.textContent = '';
-  if (!T.workers.length) { empty(body, 'Drag from this card’s edge onto a group or worker. Every repo those agents work in shows up here: branch, changes, commits, CI runs and PRs.'); return; }
+  if (!T.workers.length) { empty(body, 'Drag from this card’s edge onto a folder node. The repo that folder is in shows up here: branch, changes, commits, CI runs and PRs.'); return; }
   var wrap = mk('div', 'pn-wrap'), bar = mk('div', 'pn-ghbar');
   var rf = mk('button', 'pn-btn', '↻ Refresh'); rf.onmousedown = function (e) { e.stopPropagation(); }; rf.onclick = function () { post_({ type: 'gitRefresh', id: el.id }); rf.textContent = 'Refreshing…'; };
-  bar.append(mk('span', 'pn-dim', order.length + ' repo' + (order.length === 1 ? '' : 's') + ' · ' + T.workers.length + ' agent' + (T.workers.length === 1 ? '' : 's')), rf);
+  bar.append(mk('span', 'pn-dim', order.length + ' repo' + (order.length === 1 ? '' : 's') + ' · ' + T.workers.length + ' folder' + (T.workers.length === 1 ? '' : 's')), rf);
   wrap.appendChild(bar);
   var feed = mk('div', 'pn-feed');
   if (!order.length && !noRepo.length) feed.appendChild(mk('div', 'pn-empty sm', 'Looking for git repos…'));
@@ -128,7 +166,7 @@ function paintGithub(c, el) {
     sec.appendChild(cm);
     feed.appendChild(sec);
   });
-  if (noRepo.length) feed.appendChild(mk('div', 'pn-dim sm pn-norepo', 'Not in a git repo: ' + noRepo.map(function (w) { return w.name; }).join(', ')));
+  if (noRepo.length) feed.appendChild(mk('div', 'pn-dim sm pn-norepo', 'Not a git repo: ' + noRepo.map(function (w) { return w.name; }).join(', ')));
   if (needTok || (S().settings || {}).githubToken) {
     var tk = mk('div', 'pn-tok'), inp = mk('input'); inp.type = 'password'; inp.placeholder = (S().settings || {}).githubToken ? 'Token saved · paste to replace' : 'GitHub token (for private repos & CI)';
     inp.onmousedown = function (e) { e.stopPropagation(); }; inp.onkeydown = function (e) { e.stopPropagation(); if (e.key === 'Enter') save(); };
@@ -159,7 +197,8 @@ function patchView(patch) {
 }
 function paintDiff(c, el) {
   c.dcache = c.dcache || {}; c.dwait = c.dwait || {};
-  var T = targetsOf(el), D = S().diffs || {}, roots = Object.keys(D).filter(function (r) { return T.workers.some(function (w) { return D[r].workers.indexOf(w.id) >= 0; }); });
+  var F = foldersOf(el), T = { workers: F }, D = S().diffs || {}, bf = (S().git || {}).byFolder || {}, roots = [];
+  F.forEach(function (f) { var r = bf[f.id]; if (r && D[r] && roots.indexOf(r) < 0) roots.push(r); });
   if (!c.droot || roots.indexOf(c.droot) < 0) c.droot = roots[0] || '';
   var tl = c.droot ? D[c.droot].points : [], latest = tl[tl.length - 1];
   if (!c.dsel) c.dsel = 'now';
@@ -176,8 +215,8 @@ function paintDiff(c, el) {
   if (c.pnSig === sig) return; c.pnSig = sig;
   var body = c.body, oldList = body.querySelector('.pn-dtl'), oldPatch = body.querySelector('.pn-dright'), st1 = oldList ? oldList.scrollTop : 0, st2 = oldPatch ? oldPatch.scrollTop : 0;
   body.textContent = '';
-  if (!T.workers.length) { empty(body, 'Drag from this card’s edge onto a group or worker. Each time one of them finishes a turn, the code is snapshotted here so you can see what changed, when, and by whom.'); return; }
-  if (!roots.length) { empty(body, 'Looking for git repos… (the connected agents need to be working inside a git repository)'); return; }
+  if (!T.workers.length) { empty(body, 'Drag from this card’s edge onto a folder node. Each time a worker using that folder finishes a turn, the code is snapshotted here so you can see what changed, when, and by whom.'); return; }
+  if (!roots.length) { empty(body, 'Looking for a git repo… (the connected folder needs to be inside a git repository)'); return; }
   var wrap = mk('div', 'pn-dwrap'), bar = mk('div', 'pn-ghbar');
   if (roots.length > 1) roots.forEach(function (r) { var b = mk('button', 'pn-rtab' + (r === c.droot ? ' on' : ''), D[r].name); b.onmousedown = function (e) { e.stopPropagation(); }; b.onclick = function () { c.droot = r; c.dsel = 'now'; c.dbase = null; c.dfile = null; c.pnSig = ''; paintDiff(c, el); }; bar.appendChild(b); });
   else bar.appendChild(mk('b', 'pn-dname', D[c.droot].name));
@@ -241,7 +280,7 @@ window.AsterisPanels = {
   },
   has: function (k) { return !!KINDS[k]; },
   paint: function (c, el) {
-    try { if (el.kind === 'group') paintGroup(c, el); else if (el.kind === 'activity') paintActivity(c, el); else if (el.kind === 'diff') paintDiff(c, el); else paintGithub(c, el); }
+    try { if (el.kind === 'group') paintGroup(c, el); else if (el.kind === 'folder') { paintFolder(c, el); if (window.AsterisExplorer) AsterisExplorer.attach(c, el); } else if (el.kind === 'activity') paintActivity(c, el); else if (el.kind === 'diff') paintDiff(c, el); else paintGithub(c, el); }
     catch (e) { if (window.console) console.error('panels', e); }
   }
 };
@@ -251,12 +290,13 @@ var RAIL_ICO = {
   group: '<rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 2"/><rect x="7" y="8" width="5" height="4"/><rect x="12" y="13" width="5" height="4"/>',
   activity: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
   diff: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 6.5v7M8.5 10h7M8.5 17h7"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 13h6"/>',
   github: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-11 7"/>'
 };
 function ensureRail() {
   var rail = document.getElementById('rail'), first = rail && rail.querySelector('.rg');
   if (!first || !window.AsterisAdd || first.querySelector('.pn-rb')) return;
-  [['group', 'Group: a frame that groups the workers inside it'], ['activity', 'Activity: what linked agents are doing and saying to each other'], ['github', 'GitHub: branch, changes, commits, CI runs and PRs for linked agents'], ['diff', 'Diff: how linked agents changed the code, turn by turn']].forEach(function (p) {
+  [['folder', 'Folder: connect it to workers to give them access to a folder or repo'], ['group', 'Group: a frame that groups the workers inside it'], ['activity', 'Activity: what linked agents are doing and saying to each other'], ['github', 'GitHub: branch, changes, commits, CI runs and PRs for a connected folder node'], ['diff', 'Code changes: how the code in a connected folder node changed, turn by turn']].forEach(function (p) {
     var b = mk('div', 'rb tool pn-rb'); b.dataset.tip = p[1]; b.dataset.k = p[0];
     b.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + RAIL_ICO[p[0]] + '</svg>';
     b.onclick = function () { var t = document.querySelector('.tab[data-t=canvas]'); if (t) t.click(); setTimeout(function () { AsterisAdd(p[0]); }, 40); };
