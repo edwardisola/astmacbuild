@@ -6,7 +6,7 @@
 const LABELS = {
   newWorker: 'New worker', closeWorker: 'Close worker', rename: 'Rename', moveWorker: 'Move', setColor: 'Colour', setView: 'View',
   link: 'Link', unlink: 'Unlink', elementUpsert: 'Edit card', elementDelete: 'Delete card', targetToggle: 'Connect card',
-  importLayout: 'Load cloud canvas', boardCreate: 'New canvas', boardRename: 'Rename canvas', boardDelete: 'Delete canvas', boardClose: 'Close canvas tab', folderMode: 'Folder access', folderPath: 'Folder', moveToBoard: 'Move to canvas',
+  importLayout: 'Load cloud canvas', importNotes: 'Add notes', boardCreate: 'New canvas', boardRename: 'Rename canvas', boardDelete: 'Delete canvas', boardClose: 'Close canvas tab', folderMode: 'Folder access', folderPath: 'Folder', moveToBoard: 'Move to canvas',
 };
 const MAX = 100;
 const clone = (o) => JSON.parse(JSON.stringify(o));

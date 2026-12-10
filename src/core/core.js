@@ -17,6 +17,7 @@ const { Keys } = require('./keys');
 const { Cards } = require('./cards'); // dropped / pasted files, frozen figures
 const { Telemetry } = require('./telemetry'); // folder access stats (display only)
 const { Instruct } = require('./instruct'); // user instruct cards: context + model/effort for connected workers
+const { Importer } = require('./importer');
 const { Handoff } = require('./handoff'); // which computer runs each canvas; handoff notes, transcripts and takeover
 const { Remote } = require('./remote'); // watching and steering workers that run on another computer
 const { CanvasSync } = require('./canvassync'); // canvases saved to the account, one by one
@@ -274,7 +275,7 @@ class Worker {
 class Core {
   constructor() {
     this.settings = { ...DEF_SETTINGS }; this.workers = []; this.links = []; this.elements = []; const first = uid().slice(0, 8); this.boards = [{ id: first, name: 'Canvas 1', x: 0, y: 0, z: 1 }];
-    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
+    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.importer = new Importer(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
     this.load(); this.handoff = new Handoff(this, ROOT); this.remote = new Remote(this, ROOT); this.canvasSync = new CanvasSync(this, ROOT); this.rescanAgents();
     // Start workers once PATH matches the user's terminal (apps opened from the macOS Dock don't get it); never wait more than a few seconds.
     const go = () => {
@@ -681,6 +682,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     if (this.explorer.handle(r)) return; // folder-node file explorer (UI only)
     if (this.renderWatch.handle(r)) return; // a worker's card rendered blank: re-prompt that worker
     if (this.code.handle(r)) return; // code editor nodes: open / save / reload
+    { const mr = this.importer.handle(r); if (mr) { if (mr === 'save') { this.save(); this.tick(); } return; } } // notes from another tool (UI only)
     { const ir = this.instruct.handle(r); if (ir) { if (ir === 'save') { this.save(); this.tick(); } return; } } // instruct card edits (UI only)
     { const cr = this.cards.handle(r); if (cr) { if (cr === 'save') { this.save(); this.tick(); } return; } } // file drops, figure freeze, open/reveal
     if (r.type === 'chatOlder') { // the chat was scrolled to the top: send the turns before `before` (UI only)
