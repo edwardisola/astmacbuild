@@ -36,20 +36,7 @@ jobs:
         run: npx electron-builder --mac --${{ matrix.arch }} -c.mac.target=dmg -c.afterPack=./.github/adhoc-sign.js --publish never
       - name: Check the installer works
         run: |
-          set -e
-          mkdir -p /tmp/mnt /tmp/app
-          hdiutil attach dist/*.dmg -nobrowse -mountpoint /tmp/mnt
-          cp -R /tmp/mnt/Asterris.app /tmp/app/
-          hdiutil detach /tmp/mnt
-          APP=/tmp/app/Asterris.app
-          codesign --verify --deep --strict "$APP" && echo "signature ok"
-          ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Asterris" .github/smoke-pty.js "$APP"
-          ASTERRIS_HOME="$(mktemp -d)" "$APP/Contents/MacOS/Asterris" > /tmp/app.log 2>&1 &
-          PID=$!
-          sleep 25
-          kill -0 $PID || { echo "the app closed by itself:"; cat /tmp/app.log; exit 1; }
-          echo "app still running after 25 s"
-          kill $PID
+          bash .github/check-app.sh
           cp dist/*.dmg "Asterris-${{ matrix.arch }}.dmg"
       - uses: actions/upload-artifact@v5
         with:
