@@ -1,6 +1,6 @@
 {
   "name": "asterris-desktop",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
@@ -78,6 +78,9 @@
       "icon": "build/icon.png",
       "category": "public.app-category.developer-tools",
       "identity": null,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Agents you run in Asterris use the microphone for voice typing, when you start it."
+      },
       "hardenedRuntime": false,
       "artifactName": "Asterris-${version}-${arch}.${ext}"
     },

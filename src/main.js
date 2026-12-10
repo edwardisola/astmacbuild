@@ -2,6 +2,7 @@ process.env.ASTERRIS_HOME = process.env.ASTERRIS_HOME || require('path').join(re
 const { app, BrowserWindow, ipcMain, nativeTheme, shell, powerMonitor } = require('electron');
 const path = require('path');
 const { Core } = require('./core/core');
+const { newer, latestMac, dmgUrl } = require('./macupdate');
 let win, core;
 
 // One Asterris at a time: a second copy would start every worker twice.
@@ -38,12 +39,13 @@ function setupUpdates() {
   keepChecking(() => updater.checkForUpdates().catch(() => {}));
 }
 
-// self-built Macs can't install an update themselves: just say when there is a newer version
+// Macs can't install an update themselves: say when there is a newer Mac build (macupdate.js)
 function watchForNewMac() {
   update.state = 'manual';
-  const newer = (v) => { const a = v.split('.').map(Number), b = app.getVersion().split('.').map(Number); for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
-  const check = () => fetch('https://www.asterriscode.com/downloads/latest.yml', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : '')).then((t) => {
-    const m = /^version:\s*(\d+\.\d+\.\d+)/m.exec(t); if (m && newer(m[1])) { update = { ...update, state: 'manualAvailable', version: m[1] }; sendUpdate(); }
+  const check = () => latestMac().then((v) => {
+    if (!v) return;
+    update = newer(v, app.getVersion()) ? { ...update, state: 'manualAvailable', version: v } : { ...update, state: 'latest' };
+    sendUpdate();
   }).catch(() => {});
   keepChecking(check);
 }
@@ -69,6 +71,7 @@ ipcMain.on('ui:post', (_e, m) => { try {
     if (m && m.type === 'clipboardWrite') { require('electron').clipboard.writeText(String(m.text || '')); return; } // works without window focus, unlike navigator.clipboard
     if (m && m.type === 'googleSignIn') { google.start(); return; }
     if (m && m.type === 'googleCancel') { google.cancel(); return; }
+    if (m && m.type === 'getMacUpdate') { shell.openExternal(dmgUrl(process.arch, app.runningUnderARM64Translation)); return; }
     if (m && m.type === 'checkUpdate') { if (checkNow) checkNow(); sendUpdate(); return; }
     if (m && (m.type === 'saveExport' || m.type === 'captureExport')) { saveExport(m).catch((e) => toUI({ type: 'toast', text: 'Export failed: ' + e.message })); return; }
     core.handle(m); } catch (e) { console.error(e); } });

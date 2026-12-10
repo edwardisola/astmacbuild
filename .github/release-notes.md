@@ -1,6 +1,6 @@
 Asterris for macOS.
 
-Asterris can now bring in notes another AI tool saved for it, as instruction cards (from 0.2.12). You can sign in with Google (from 0.2.13).
+Asterris can now bring in notes another AI tool saved for it, as instruction cards (from 0.2.12). You can sign in with Google (from 0.2.13). Antigravity workers have a chat view and voice typing (from 0.2.14).
 
 | Your Mac | Download |
 |---|---|

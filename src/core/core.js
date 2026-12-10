@@ -18,6 +18,7 @@ const { Cards } = require('./cards'); // dropped / pasted files, frozen figures
 const { Telemetry } = require('./telemetry'); // folder access stats (display only)
 const { Instruct } = require('./instruct'); // user instruct cards: context + model/effort for connected workers
 const { Importer } = require('./importer');
+const agychat = require('./agychat'); // Antigravity CLI transcripts, for the chat view
 const { Handoff } = require('./handoff'); // which computer runs each canvas; handoff notes, transcripts and takeover
 const { Remote } = require('./remote'); // watching and steering workers that run on another computer
 const { CanvasSync } = require('./canvassync'); // canvases saved to the account, one by one
@@ -175,6 +176,7 @@ class Worker {
   input(d) { this.lastUser = Date.now(); this.pty?.write(d); }
   sendPrompt(text) {
     const p = this.pty; if (!p) return; text = cleanPaste(text); if (!text) return;
+    this.lastSent = text; // helps find this worker's conversation (agychat.js)
     // big pastes go in pieces (one huge write to ConPTY can drop input), never splitting a surrogate pair; Enter only after the last piece
     const body = '\x1b[200~' + text.replace(/\n/g, '\r') + '\x1b[201~', parts = [];
     for (let i = 0; i < body.length;) { let j = Math.min(body.length, i + 2048); if (j < body.length && /[\ud800-\udbff]/.test(body[j - 1])) j--; parts.push(body.slice(i, j)); i = j; }
@@ -236,7 +238,7 @@ class Worker {
         this.queue.unshift({ kind: 'intro', text: '[Asterris \u00b7 ' + done + '] ' + (this.m.introEver ? 'Your canvas setup changed. Updated instructions:\n' : '') + text }); this.m.introEver = true; this.core.save();
       }
     }
-    if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500) {
+    if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500 && !(this.voiceUntil > now)) {
       const q = this.queue.shift(); this.sendPrompt(q.text); this.core.hub.onSent(this, q); this.state = 'Busy';
       if ((q.kind === 'intro' || q.intro) && this.core.settings.autoIntro !== false) { this.introducing = now; if (q.kind === 'intro') this.introUntil = now + 120000; } // introductions run by themselves (UI shows an overlay)
     }
@@ -480,15 +482,17 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
   // and every turn is kept (numbered by `i`), so the chat can scroll back to the start. The state carries the latest CHAT_LIVE
   // turns; the UI asks for older ones ('chatOlder') as you scroll up.
   chatLog(w) {
-    if (w.m.agent && w.m.agent !== 'claude') return null; // only Claude Code keeps a readable transcript; others show their terminal
+    const agy = w.m.agent === 'agy';
+    if (w.m.agent && w.m.agent !== 'claude' && !agy) return null; // Claude Code and agy keep a readable transcript; others show their terminal
     let e = this.chatTurns.get(w.m.id);
     if (!e || e.sid !== w.m.sessionId) { e = { sid: w.m.sessionId, turns: [], base: 0, off: 0, rest: null, path: '' }; this.chatTurns.set(w.m.id, e); }
     if (Date.now() - (e.checked || 0) < 500) return e;
     e.checked = Date.now();
-    const p = this.sessionPath(w.m.sessionId); if (!p) return e;
+    const p = agy ? agychat.locate(w, e.memo || (e.memo = {})) : this.sessionPath(w.m.sessionId); if (!p) return e;
     try {
       const st = fs.statSync(p);
-      if (p !== e.path || st.size < e.off) { e.turns = []; e.base = 0; e.off = 0; e.rest = null; e.path = p; } // a different / rewritten file: start over
+      // a different / rewritten file: start over (agy may move to a new conversation: its turns keep counting up)
+      if (p !== e.path || st.size < e.off) { e.base = agy && p !== e.path ? e.base + e.turns.length : 0; e.turns = []; e.off = 0; e.rest = null; e.path = p; }
       if (st.size === e.off) return e;
       let skip = false;
       if (!e.off && st.size > CHAT_READ_MAX) { e.off = st.size - CHAT_READ_MAX; skip = true; } // a huge transcript: read its last 48 MB
@@ -499,13 +503,16 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
           let buf = e.rest ? Buffer.concat([e.rest, chunk]) : chunk, start = 0;
           if (skip) { const nl = buf.indexOf(10); if (nl < 0) { e.rest = buf; continue; } start = nl + 1; skip = false; } // drop the partial first line
           const end = buf.lastIndexOf(10); if (end < start) { e.rest = buf.subarray(start); continue; }
-          for (const ln of buf.subarray(start, end).toString('utf8').split('\n')) this.chatLine(e, ln);
+          for (const ln of buf.subarray(start, end).toString('utf8').split('\n')) agy ? this.agyLine(e, ln) : this.chatLine(e, ln);
           e.rest = end + 1 < buf.length ? Buffer.from(buf.subarray(end + 1)) : null; // a line still being written
         }
       } finally { fs.closeSync(fd); }
       if (e.turns.length > CHAT_KEEP) { const k = e.turns.length - CHAT_KEEP; e.turns.splice(0, k); e.base += k; }
     } catch {}
     return e;
+  }
+  agyLine(e, ln) {
+    for (const [role, t] of agychat.turns(ln)) e.turns.push({ i: e.base + e.turns.length, role, text: t.length > CHAT_TEXT_MAX ? t.slice(0, CHAT_TEXT_MAX) + '…' : t });
   }
   chatLine(e, ln) {
     if (ln[0] !== '{') return; let r; try { r = JSON.parse(ln); } catch { return; }
@@ -656,8 +663,10 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
       workers: this.workers.map((w) => {
         const scr = w.screenText(), m = w.m, log = this.chatLog(w), chat = log ? log.turns.slice(-CHAT_LIVE) : [];
         // workers without a readable transcript show their screen as text: give that view a long history to scroll back through
-        const raw = !chat.length || (m.agent && m.agent !== 'claude');
-        return { repo: m.repo || null, noSource: !!m.noSource, sessionId: m.sessionId, agentStarted: !!m.agentStarted, auth: m.auth || 'subscription', agent: w.m.agent || 'claude', noChat: !!(w.m.agent && w.m.agent !== 'claude'), chat, chatFrom: log ? log.base : 0, inbox: this.hub.inboxOf(w), shells: this.shells.of(w), dialog: this.dialog(scr, w.state === 'Shell'), id: m.id, model: m.model, effort: m.effort, ultracode: m.ultracode, autoMode: !!m.autoMode, view: m.view || 'full', termView: !!m.termView, name: m.name, cwd: m.cwd, state: w.state, introducing: !!w.introducing, prep: this.prep(w, scr), confine: (AGENTS[w.m.agent] || AGENTS.claude).confine || 'none', private: !m.startFolder, queue: w.queue.length,
+        // agy gets the chat view once its conversation is found; its questions are only on its own screen, so that shows while one is open
+        const noChat = !!(m.agent && m.agent !== 'claude' && !(m.agent === 'agy' && chat.length && w.state !== 'NeedsInput' && w.state !== 'Shell'));
+        const raw = !chat.length || noChat;
+        return { repo: m.repo || null, noSource: !!m.noSource, sessionId: m.sessionId, agentStarted: !!m.agentStarted, auth: m.auth || 'subscription', agent: w.m.agent || 'claude', noChat, chat, chatFrom: log ? log.base : 0, inbox: this.hub.inboxOf(w), shells: this.shells.of(w), dialog: this.dialog(scr, w.state === 'Shell'), id: m.id, model: m.model, effort: m.effort, ultracode: m.ultracode, autoMode: !!m.autoMode, view: m.view || 'full', termView: !!m.termView, name: m.name, cwd: m.cwd, state: w.state, introducing: !!w.introducing, prep: this.prep(w, scr), confine: (AGENTS[w.m.agent] || AGENTS.claude).confine || 'none', private: !m.startFolder, queue: w.queue.length,
           board: m.boardId, x: m.x, y: m.y, w: m.w, h: m.h, color: m.colorIndex, out: raw ? this.clean(w.screenText(800), 800) : this.clean(scr, 40),
           last: scr.split('\n').map((l) => l.trim()).filter((l) => l.length > 3 && ![...l].every((c) => '─━│|╭╮╰╯ '.includes(c))).pop() || '' };
       }),
@@ -718,6 +727,13 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
       case 'closeWorker': { const w = W(); if (w) { w.stop(); this.workers = this.workers.filter((x) => x !== w); this.links = this.links.filter((l) => l.from !== r.id && l.to !== r.id); } break; } // folder nodes keep the id so undo restores the access
       case 'rename': if (W() && String(r.name || '').trim()) W().m.name = r.name.trim(); break;
       case 'input': W()?.input(r.data); break;
+      case 'voice': { // voice typing in agy: F5 starts and stops its recording; hold queued messages back meanwhile, so none lands mid-sentence
+        const w = W(); if (!w || w.m.agent !== 'agy') break;
+        w.voiceUntil = r.hold ? Date.now() + 5 * 60000 : 0;
+        if (r.toggle) w.input('\x1b[15~');
+        if (r.send) { const p = w.pty; w.lastUser = Date.now() + 1200; setTimeout(() => { if (w.pty === p) w.input('\r'); }, r.toggle ? 1200 : 0); } // let it finish writing
+        break;
+      }
       case 'send': {
         const w = W(), files = (Array.isArray(r.files) ? r.files : []).filter((f) => typeof f === 'string' && f.startsWith(BUS + path.sep) && fs.existsSync(f));
         let t = cleanPaste(r.text); if (!w || (!t && !files.length)) break;

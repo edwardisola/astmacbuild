@@ -625,6 +625,28 @@
       }
       post_({ type: 'send', id: id, text: v, files: files, ref: ref }); ta.value = ''; ta.style.height = 'auto';
     }
+    // Voice typing (agy workers): agy records and writes what it hears into its own prompt, so its screen shows meanwhile
+    var mic = mk('button', 'nd-mic'), vbar = mk('div', 'nd-voice'), vmsg = mk('span'), vsend = mk('button', null, 'Send'), vback = mk('button', 'nd-vback', 'Back to chat');
+    mic.type = 'button'; mic.title = 'Voice typing (Antigravity)'; mic.setAttribute('aria-label', 'Voice typing');
+    mic.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+    vbar.style.display = 'none'; vbar.append(vmsg, vsend, vback);
+    function paintVoice(nd) {
+      mic.classList.toggle('on', !!nd.listening); vbar.style.display = nd.voice ? '' : 'none';
+      vmsg.textContent = nd.listening ? 'Listening… click the mic to stop.' : 'Stopped. Check the text on screen, then send it.';
+      vbar.title = 'Nothing appearing? Antigravity asks for a new permission the first time: type /logout in its terminal view and sign in again.';
+      nd.root.classList.toggle('rawview', nd.voice || nd.mode === 'raw' || !!(nd.w && nd.w.noChat));
+      if (nd.voice) nd.out.scrollTop = nd.out.scrollHeight; else if (nd.w) renderChat(nd, nd.w);
+    }
+    // what: 'start' | 'stop' | 'send' | 'close'
+    function voice(what) {
+      var nd = nodes[id]; if (!nd) return;
+      var toggle = what === 'start' ? !nd.listening : !!nd.listening; // F5 starts and stops: only press it when that changes something
+      nd.listening = what === 'start'; nd.voice = what === 'start' || what === 'stop';
+      post_({ type: 'voice', id: id, toggle: toggle, send: what === 'send', hold: nd.voice });
+      paintVoice(nd);
+    }
+    mic.onclick = function () { var nd = nodes[id]; if (nd) voice(nd.listening ? 'stop' : 'start'); };
+    vsend.onclick = function () { voice('send'); }; vback.onclick = function () { voice('close'); };
     AsterisMention.attach(ta, function () {
       var ws = ((lastS && lastS.workers) || []).filter(function (w) { return w.id !== id; }).map(function (w) { return { id: w.id, title: w.name, kind: 'worker' }; });
       return ws.concat(((lastS && lastS.elements) || []).filter(function (e) { return e.workerId === id; }));
@@ -635,17 +657,17 @@
       if (e.key === 'Escape') { ta.blur(); return; }
       if (e.key !== 'Enter' || e.shiftKey) return;
       e.preventDefault(); var nd = nodes[id];
-      if (!ta.value.trim() && !(nd && nd.att && nd.att.length)) { ta.blur(); return; }
+      if (!ta.value.trim() && !(nd && nd.att && nd.att.length)) { if (nd && nd.voice) voice('send'); else ta.blur(); return; }
       sendIt();
     };
     ta.oninput = function () { ta.style.height = 'auto'; ta.style.height = Math.min(90, ta.scrollHeight) + 'px'; };
-    go.onclick = sendIt; inRow.append(ta, go);
+    go.onclick = function () { var nd = nodes[id]; if (nd && nd.voice && !ta.value.trim()) voice('send'); else sendIt(); }; inRow.append(ta, mic, go);
     var h = mk('div', 'nd-hidden-handle');
     var rs = mk('div', 'nd-rs'); rs.title = 'Resize';
     var lod = mk('div', 'nd-lod'), lodn = mk('div', 'nd-lodname'), lods = mk('div', 'nd-lodst'); lod.append(lodn, lods);
     var attRow = mk('div', 'nd-att'); attRow.style.display = 'none';
     ta.addEventListener('paste', function (e) { var nd = nodes[id]; if (nd) onPaste(nd, e); });
-    dlg.style.display = 'none'; n.append(head, set, chat, out, dlg, attRow, inRow, h, rs, lod); layer.appendChild(n); addSites(n, 'w', w.id);
+    dlg.style.display = 'none'; n.append(head, set, chat, out, dlg, attRow, vbar, inRow, h, rs, lod); layer.appendChild(n); addSites(n, 'w', w.id);
     n.addEventListener('mousedown', function () { post_({ type: 'select', id: id }); });
     lod.addEventListener('mousedown', function (e) { var v = n.closest('.cv-view'); if (n.classList.contains('mini') || (v && v.classList.contains('lod-full'))) head.onmousedown(e); }); // a small tile, or a solid colour block: drag from anywhere
     lod.addEventListener('dblclick', function () { if (!n.classList.contains('mini')) return; sz[id] = { w: 720, h: 540 }; fit(id); drawLinks(); hold[id] = Date.now() + 2500; var p = pos[id]; post_({ type: 'moveWorker', id: id, x: p.x, y: p.y, w: 720, h: 540 }); });
@@ -666,13 +688,13 @@
       window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
     };
     h.onmousedown = function (e) { e.preventDefault(); e.stopPropagation(); conn = { id: id, kind: 'w', cx: e.clientX, cy: e.clientY }; };
-    var nd = (nodes[id] = { id: id, attRow: attRow, att: [], au: au, agt: agt, lodn: lodn, lods: lods, vw: vw, view: 'full', mdl: mdl, eff: eff, ult: ult, aut: aut, effRow: effRow, ultRow: ultRow, autRow: autRow, root: n, dot: dot, name: name, st: st, out: out, chat: chat, dlg: dlg, tg: tg, mode: 'chat', ta: ta, stick: true });
+    var nd = (nodes[id] = { id: id, mic: mic, voiceOff: function () { voice('close'); }, attRow: attRow, att: [], au: au, agt: agt, lodn: lodn, lods: lods, vw: vw, view: 'full', mdl: mdl, eff: eff, ult: ult, aut: aut, effRow: effRow, ultRow: ultRow, autRow: autRow, root: n, dot: dot, name: name, st: st, out: out, chat: chat, dlg: dlg, tg: tg, mode: 'chat', ta: ta, stick: true });
     chat.addEventListener('scroll', function () { if (!asleep(nd) && chat.scrollTop < 80) loadOlder(nd); }); // near the top: fetch earlier turns
     tg.onclick = function () {
       var on = nd.mode !== 'raw'; nd.termHold = Date.now() + 3000;
       post_({ type: 'setTermView', id: id, on: on }); // before termOpen's attach, so the backend is already streaming
       setMode(nd, on ? 'raw' : 'chat');
-      if (nd.w) n.classList.toggle('rawview', on || !!nd.w.noChat);
+      if (nd.w) n.classList.toggle('rawview', on || nd.voice || !!nd.w.noChat);
       if (nd.xt) nd.xt.focus(); else if (on) nd.out.scrollTop = nd.out.scrollHeight; else nd.chat.scrollTop = nd.chat.scrollHeight;
     };
     return nd;
@@ -976,7 +998,9 @@
           cacheChat(n, w); n.w = w; n.lastChat = n.hist.list; if (!n.vwSet) applyView(n, 'full'); // after that, fillTick picks the level from screen fill
           if (!(n.termHold > Date.now()) && (n.mode === 'raw') !== !!w.termView) setMode(n, w.termView ? 'raw' : 'chat');
           if (n.xt) { var th = termTheme(n), sig = th.background + th.foreground + th.cursor; if (n.thSig !== sig) { n.thSig = sig; n.xt.options.theme = th; } }
-          var useRaw = n.mode === 'raw' || w.noChat || w.state === 'NoSource' || w.state === 'Remote' || w.state === 'Cloning' || (!(w.chat && w.chat.length) && String(w.state).toLowerCase() === 'starting'); n.root.classList.toggle('rawview', useRaw);
+          n.mic.classList.toggle('show', w.agent === 'agy' && !w.remote); // the mic is this computer's: not for a worker running elsewhere
+          if (n.voice && (w.agent !== 'agy' || w.remote || w.state === 'Shell')) n.voiceOff();
+          var useRaw = n.mode === 'raw' || n.voice || w.noChat || w.state === 'NoSource' || w.state === 'Remote' || w.state === 'Cloning' || (!(w.chat && w.chat.length) && String(w.state).toLowerCase() === 'starting'); n.root.classList.toggle('rawview', useRaw);
           if (!useRaw) renderChat(n, w); renderDialog(n, w);
           n.ta.placeholder = !w.remote || w.remote.live ? 'Message ' + w.name + '…' : 'Can’t send yet: not connected to ' + w.remote.host; n.root.classList.toggle('on', w.id === s.selected);
         });

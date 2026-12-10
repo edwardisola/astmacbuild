@@ -2,7 +2,6 @@
    installs and restarts. And a popup when the open canvas runs on a computer that is on an older version. */
 (function () {
 'use strict';
-var SITE = 'https://www.asterriscode.com/downloads.html#mac';
 var info = null, open = false, wanted = false, seen = '', badge = null, card = null;
 var dlg = null, dlgKey = '', closed = {};
 function post_(m) { try { chrome.webview.postMessage(m); } catch (e) { } }
@@ -20,10 +19,10 @@ function paint() {
   if (!open) { if (card) { card.remove(); card = null; } return; }
   if (!card) { card = mk('div', 'up-card'); document.body.appendChild(card); }
   var mac = info.state === 'manualAvailable', failed = info.state === 'error', busy = wanted && !failed && !mac;
-  var go = mk('button', 'up-go', mac ? 'How to update' : failed ? 'Try again' : !busy ? 'Download and install' : info.state === 'ready' ? 'Restarting…' : 'Downloading' + (info.percent ? ' ' + info.percent + '%' : '') + '…');
+  var go = mk('button', 'up-go', mac ? 'Download update' : failed ? 'Try again' : !busy ? 'Download and install' : info.state === 'ready' ? 'Restarting…' : 'Downloading' + (info.percent ? ' ' + info.percent + '%' : '') + '…');
   go.disabled = busy;
   go.onclick = function () {
-    if (mac) { window.open(SITE); return; }
+    if (mac) { post_({ type: 'getMacUpdate' }); return; } // downloads the installer for this Mac
     wanted = true;
     if (info.state === 'ready') post_({ type: 'installUpdate' });
     else if (failed) { info.state = 'downloading'; info.percent = 0; post_({ type: 'checkUpdate' }); }
@@ -33,7 +32,7 @@ function paint() {
   var acts = mk('div', 'up-acts'); acts.append(go, later);
   card.textContent = '';
   card.append(mk('b', null, 'Update available'), mk('p', null, 'Asterris ' + info.version + ' is out. You have ' + info.current + '.' +
-    (mac ? ' On a Mac, download the new installer and replace the app.' : failed ? ' The download didn’t finish.' : ' Asterris restarts to install it, so let your workers finish first.')), acts);
+    (mac ? ' Download it, open the file, drag Asterris into Applications to replace this one, then reopen it.' : failed ? ' The download didn’t finish.' : ' Asterris restarts to install it, so let your workers finish first.')), acts);
   card.style.left = left; card.style.bottom = bottom;
 }
 var last = null; // for the version row in Settings

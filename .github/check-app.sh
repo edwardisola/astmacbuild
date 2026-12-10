@@ -18,6 +18,9 @@ APP=/tmp/app/Asterris.app
 codesign --verify --deep --strict --verbose=2 "$APP" > "$LOG" 2>&1 || fail "signature check failed"
 echo "signature ok"
 
+plutil -extract NSMicrophoneUsageDescription raw "$APP/Contents/Info.plist" > "$LOG" 2>&1 || fail "the microphone permission note is missing, so agents could not use voice typing"
+echo "microphone note ok"
+
 ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Asterris" .github/smoke-pty.js "$APP" > "$LOG" 2>&1 || { find "$APP" \( -name spawn-helper -o -name pty.node \) -exec ls -l {} + >> "$LOG" 2>&1; fail "terminal check failed"; }
 echo "terminal ok"
 
