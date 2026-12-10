@@ -373,7 +373,11 @@
     n.root.classList.toggle('agent-other', cur !== 'claude');
   }
   function esig(e) { return e.k + '|' + (e.text || '') + '|' + (e.sending ? 1 : 0) + '|' + (e.stuck || '') + '|' + (e.delivered ? 1 : 0) + '|' + (e.items ? e.items.join('\n') : ''); }
+  // off screen, a chat has no height to measure (content-visibility): updates wait until it's back (wake)
+  function asleep(n) { return n.root.classList.contains('off'); }
+  function paintOut(n, txt) { if (n.txt === txt) return; var o = n.out, bottom = o.scrollTop + o.clientHeight >= o.scrollHeight - 24; o.textContent = txt; n.txt = txt; if (bottom) o.scrollTop = o.scrollHeight; }
   function renderChat(n, w) {
+    if (asleep(n)) { n.stale = true; return; }
     var c = n.chat, ents = viewEntries(entriesOf(n, w), n.view || 'full'), bottom = c.scrollTop + c.clientHeight >= c.scrollHeight - 30, old = n.ents || [], i = 0;
     while (i < ents.length && i < old.length && old[i] === esig(ents[i])) i++;
     if (i === ents.length && i === old.length) return;
@@ -662,7 +666,7 @@
     };
     h.onmousedown = function (e) { e.preventDefault(); e.stopPropagation(); conn = { id: id, kind: 'w', cx: e.clientX, cy: e.clientY }; };
     var nd = (nodes[id] = { id: id, attRow: attRow, att: [], au: au, agt: agt, lodn: lodn, lods: lods, vw: vw, view: 'full', mdl: mdl, eff: eff, ult: ult, aut: aut, effRow: effRow, ultRow: ultRow, autRow: autRow, root: n, dot: dot, name: name, st: st, out: out, chat: chat, dlg: dlg, tg: tg, mode: 'chat', ta: ta, stick: true });
-    chat.addEventListener('scroll', function () { if (chat.scrollTop < 80) loadOlder(nd); }); // near the top: fetch earlier turns
+    chat.addEventListener('scroll', function () { if (!asleep(nd) && chat.scrollTop < 80) loadOlder(nd); }); // near the top: fetch earlier turns
     tg.onclick = function () {
       var on = nd.mode !== 'raw'; nd.termHold = Date.now() + 3000;
       post_({ type: 'setTermView', id: id, on: on }); // before termOpen's attach, so the backend is already streaming
@@ -919,7 +923,7 @@
       var first = h.list.length ? h.list[0].i : Infinity, add = (d.turns || []).filter(function (t) { return t.i < first; });
       if (add.length) {
         h.list = add.concat(h.list);
-        if (!nd.chat.offsetParent) { renderChat(nd, nd.w); return; }
+        if (!nd.chat.offsetParent || asleep(nd)) { renderChat(nd, nd.w); return; }
         nd.prepend = { h: nd.chat.scrollHeight, t: nd.chat.scrollTop };
       } else if (h.list.length) h.from = h.list[0].i; // nothing earlier came back: this is the start
       renderChat(nd, nd.w);
@@ -936,6 +940,10 @@
       if (p.x + s.w / 2 >= r.x && p.x + s.w / 2 <= r.x + r.w && p.y + s.h / 2 >= r.y && p.y + s.h / 2 <= r.y + r.h) out.push({ id: id, x: p.x, y: p.y }); } return out; },
     moveTo: function (id, x, y) { if (!pos[id]) return; pos[id].x = x; pos[id].y = y; hold[id] = Date.now() + 2500; place(id); },
     commit: function (ids) { ids.forEach(function (id) { var p = pos[id]; if (p) { hold[id] = Date.now() + 2500; post_({ type: 'moveWorker', id: id, x: p.x, y: p.y }); } }); drawLinks(); },
+    wake: function (id) { // back on screen: catch up on what changed meanwhile
+      var n = nodes[id]; if (!n || !n.w) return; if (n.nextTxt != null) paintOut(n, n.nextTxt);
+      if (n.stale) { n.stale = false; if (!n.root.classList.contains('rawview')) renderChat(n, n.w); }
+    },
     render: function (s) {
       try {
         if (!built || !layer || !layer.isConnected) { built = build(); nodes = {}; }
@@ -963,7 +971,7 @@
           n.root.style.setProperty('--wc', COLORS[(w.color || 0) % 7]); n.lodn.textContent = w.name; n.lods.textContent = w.state.toLowerCase().replace('needsinput', 'needs you').replace('remote', 'elsewhere');
           n.root.classList.toggle('w-busy', w.state === 'Busy'); n.root.classList.toggle('w-needs', w.state === 'NeedsInput');
           var txt = (w.id === s.selected && s.detail > 0 && s.summary) ? s.summary : (w.out || '…');
-          if (n.txt !== txt) { var o = n.out, bottom = o.scrollTop + o.clientHeight >= o.scrollHeight - 24; o.textContent = txt; n.txt = txt; if (bottom) o.scrollTop = o.scrollHeight; }
+          n.nextTxt = txt; if (!asleep(n)) paintOut(n, txt);
           cacheChat(n, w); n.w = w; n.lastChat = n.hist.list; if (!n.vwSet) applyView(n, 'full'); // after that, fillTick picks the level from screen fill
           if (!(n.termHold > Date.now()) && (n.mode === 'raw') !== !!w.termView) setMode(n, w.termView ? 'raw' : 'chat');
           if (n.xt) { var th = termTheme(n), sig = th.background + th.foreground + th.cursor; if (n.thSig !== sig) { n.thSig = sig; n.xt.options.theme = th; } }
@@ -974,7 +982,7 @@
         for (var id in nodes) if (!ids[id]) { termClose(nodes[id]); nodes[id].root.remove(); delete nodes[id]; delete pos[id]; }
         links = s.links || []; if (!drag) drawLinks();
         (s.elements || []).forEach(function (el) { var c = document.querySelector('.cv-card[data-id="' + el.id + '"]'); if (c) c.style.borderTop = el.config && el.config.color ? '3px solid ' + el.config.color : ''; });
-        applyCollapse(); ensureHandles(); paintSel();
+        applyCollapse(); ensureHandles(); paintSel(); if (window.AsterisSettle) AsterisSettle();
       } catch (e) { if (window.console) console.error('nodes', e); }
     }
   };

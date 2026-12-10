@@ -30,7 +30,8 @@ function diagnose(el, body, d) {
   [].forEach.call(imgs, function (im) { if (im.complete && !im.naturalWidth) bad++; else if (im.naturalWidth) good++; });
   if (imgs.length && bad === imgs.length) return { reason: 'image', detail: String(d.image || '').slice(0, 120) };
   var drawn = [].some.call(body.querySelectorAll('svg'), function (s) { return s.querySelector(SHAPES); });
-  if (!drawn && !good && !(body.innerText || '').trim()) return { reason: 'blank' };
+  var shown = body.closest('.cv-card.off') ? body.textContent : body.innerText; // innerText is empty while an off-screen card isn't drawn
+  if (!drawn && !good && !(shown || '').trim()) return { reason: 'blank' };
   return null;
 }
 

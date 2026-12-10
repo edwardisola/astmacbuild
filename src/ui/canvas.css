@@ -13,6 +13,11 @@
 .cv-wm-t{flex:none;width:520px;height:320px;display:flex;align-items:center;justify-content:center;gap:12px;font:600 24px "Space Grotesk",Inter,system-ui,sans-serif;white-space:nowrap}
 .cv-wm-t img{width:34px;height:34px;border-radius:8px}
 .cv-world{position:absolute;left:0;top:0;width:0;height:0}
+/* zoom performance (canvas.js): stretch the drawn picture while zooming; don't draw the contents of off-screen blocks */
+.cv-view.zooming .cv-world{will-change:transform}
+.nd.off>.nd-chat,.nd.off>.nd-out,.nd.off>.nd-term,.cv-card.off>.cv-body{content-visibility:hidden}
+@property --lod{syntax:'<number>';inherits:false;initial-value:0}
+@property --iz{syntax:'<number>';inherits:false;initial-value:1}
 .cv-card{position:absolute;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:8px;
   box-shadow:0 2px 10px rgba(0,0,0,.25);min-width:160px;min-height:100px;overflow:hidden}
 .cv-card.sel{border-color:var(--accent)}
@@ -165,7 +170,7 @@ input.nd-name{flex:1;min-width:0;background:transparent;border:1px solid transpa
 .nd.introing .nd-prep{display:flex}
 /* a worker resized too small collapses into a puck-sized tile */
 .nd.mini .nd-lod{display:flex!important;opacity:1!important;pointer-events:auto;cursor:grab}
-.nd.mini .nd-lodname{font-size:15px}.nd.mini .nd-lodst{font-size:10px}
+.nd.mini .nd-lodname{font-size:15px}.nd.mini .nd-lodst{font-size:10px}.nd.mini .nd-lod{gap:6px}
 .nd.mini>*:not(.nd-lod):not(.nd-site):not(.nd-rs){visibility:hidden}
 .nd.mini .nd-rs{z-index:6}
 .nd.mini,.nd.mini .nd-lod{border-radius:16px 16px 3px 16px!important} /* rounded, except the resize corner */

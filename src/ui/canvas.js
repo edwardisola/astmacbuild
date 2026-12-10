@@ -42,9 +42,9 @@ function build(){
     if(scrollsInside(e.target))return; // the wheel scrolls whatever scrollable box is under the cursor (message box, panels, lists...)
     var vr=view.getBoundingClientRect(),cx=e.clientX-vr.left,cy=e.clientY-vr.top,z2=Math.min(3,Math.max(0.15,zoom*Math.exp(-e.deltaY*0.0015)));
     var wx=(cx-pan.x)/zoom,wy=(cy-pan.y)/zoom;zoom=z2;pan.x=cx-wx*zoom;pan.y=cy-wy*zoom;applyPan();e.preventDefault();},{passive:false});
-  if(window.ResizeObserver)new ResizeObserver(function(){queueBounds();}).observe(view);
+  if(window.ResizeObserver)new ResizeObserver(function(){viewW=view.clientWidth;viewH=view.clientHeight;cull();queueBounds();}).observe(view);
   window.addEventListener('resize',queueBounds);
-  setInterval(function(){queueBounds(false);},400); // catches tab visibility flips
+  setInterval(function(){queueBounds(false);settle();},400); // catches tab visibility flips, and blocks that appeared or moved
   return true;
 }
 // is there a box between the target and the canvas that can scroll (has more content than fits, and overflow auto/scroll)?
@@ -56,10 +56,47 @@ function scrollsInside(t){
   return false;
 }
 var viewTimer=0;function saveView(){clearTimeout(viewTimer);viewTimer=setTimeout(function(){post_({type:'boardView',id:window.AsterisBoard?AsterisBoard():'main',x:Math.round(pan.x),y:Math.round(pan.y),z:Math.round(zoom*1000)/1000});},600);}
-function applyPan(){saveView();
+/* ---------- zoom performance ---------- */
+// While the zoom is changing, the world is its own GPU layer (canvas.css .zooming): its picture is stretched, a little soft,
+// instead of being redrawn at every step. It is redrawn crisp once the zoom rests, or on the way when it drifts past 2x.
+var lastZ=0,zIdle=0,zRaster=1,zWait=false;
+function zoomLayer(){
+  if(zoom===lastZ)return;var first=!lastZ;lastZ=zoom;if(first||!view)return;
+  var on=view.classList.contains('zooming');
+  if(on&&(zoom>zRaster*2||zoom<zRaster/2)){view.classList.remove('zooming');on=false;zWait=true;requestAnimationFrame(function(){requestAnimationFrame(function(){zWait=false;});});}
+  if(!on&&!zWait){view.classList.add('zooming');zRaster=zoom;}
+  clearTimeout(zIdle);zIdle=setTimeout(function(){zIdle=0;view.classList.remove('zooming');settle();},180);
+}
+// --lod / --iz drive the colour blocks only. They don't inherit (canvas.css @property) and are set on just the elements that
+// read them, and only while blocks are showing: setting them on the whole view restyled every element at every zoom step.
+// Mid-zoom they move in small steps, so the blocks aren't redrawn on every frame; at rest they are exact.
+var lodNow=0,lodSet=0,izSet=0;
+function paintLod(){
+  if(!world||lodNow<=0.01)return;
+  if(!zIdle||Math.abs(lodNow-lodSet)>=0.1||Math.abs(1/zoom/izSet-1)>=0.08||(lodNow===1)!==(lodSet===1)){lodSet=lodNow;izSet=1/zoom;}
+  var l=lodSet.toFixed(3),iz=izSet.toFixed(3);
+  [].forEach.call(world.querySelectorAll('.nd,.nd-lod,.nd-lodname,.nd-lodst,.sh-layer,.ib-layer'),function(n){n.style.setProperty('--lod',l);n.style.setProperty('--iz',iz);});
+}
+// Blocks well outside the view skip drawing their contents (canvas.css .off). Coming into view they are restored at once;
+// leaving it, they are only hidden when the zoom is at rest. The block holding the caret is never hidden.
+var viewW=0,viewH=0;
+function cull(){
+  if(!view||!world)return;if(!viewW||!viewH){viewW=view.clientWidth;viewH=view.clientHeight;if(!viewW||!viewH)return;}
+  var x0=(-viewW*0.5-pan.x)/zoom,x1=(viewW*1.5-pan.x)/zoom,y0=(-viewH*0.5-pan.y)/zoom,y1=(viewH*1.5-pan.y)/zoom,a=document.activeElement;
+  [].forEach.call(world.querySelectorAll('.nd,.cv-card'),function(n){
+    var s=n.style,l=parseFloat(s.left)||0,t=parseFloat(s.top)||0,w=parseFloat(s.width),h=parseFloat(s.height);
+    var off=w>0&&h>0&&(l>x1||l+w<x0||t>y1||t+h<y0)&&!n.contains(a);
+    if(off===n.classList.contains('off')||(off&&zIdle))return;
+    n.classList.toggle('off',off);
+    if(!off&&window.AsterisNodes&&AsterisNodes.wake&&n.classList.contains('nd'))AsterisNodes.wake(n.dataset.id);
+  });
+}
+function settle(){paintLod();cull();}
+window.AsterisSettle=settle;
+function applyPan(){saveView();zoomLayer();
   // zoomed out past legibility: workers fade into solid colour blocks over a short range (~0.42 to ~0.32 zoom), after the light level
   var VS=(window.AsterisState&&AsterisState.settings)||{},lz=(+VS.colourBlockZoomPct||42)/100,pz=(+VS.puckZoomPct||20)/100;
-  if(view){var lod=VS.colourBlocks===false?0:Math.max(0,Math.min(1,(lz-zoom)/0.1));view.style.setProperty('--lod',lod.toFixed(3));view.style.setProperty('--iz',(1/zoom).toFixed(3));
+  if(view){var lod=VS.colourBlocks===false?0:Math.max(0,Math.min(1,(lz-zoom)/0.1));lodNow=lod;paintLod();
     view.classList.toggle('lod-on',lod>0.01);view.classList.toggle('lod-full',lod>0.97);
     // fully zoomed out: everything collapses into little pucks and links become straight centre-to-centre lines
     var pk=view.classList.contains('puck'),pk2=VS.pucks!==false&&(pk?zoom<pz+0.03:zoom<=pz);
@@ -67,7 +104,7 @@ function applyPan(){saveView();
   world.style.transform='translate('+pan.x+'px,'+pan.y+'px) scale('+zoom+')';
   view.style.backgroundPosition=pan.x+'px '+pan.y+'px';var gs=24*zoom;while(gs<20)gs*=2;while(gs>48&&zoom>1)gs/=2; // dot spacing doubles as you zoom out, so the grid never turns into mush
   view.style.backgroundSize=gs+'px '+gs+'px';view.style.backgroundPosition=(pan.x%gs)+'px '+(pan.y%gs)+'px';
-  queueBounds();
+  cull();queueBounds();
 }
 function markSel(){for(var id in cards)cards[id].root.classList.toggle('sel',id===selId);}
 
