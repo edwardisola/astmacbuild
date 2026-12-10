@@ -15,8 +15,17 @@ function toast(t) { if (window.AsterisToast) AsterisToast(t); }
 function openSite(path) { try { window.open(SITE + path, '_blank'); } catch (e) { } }
 
 var sb = null, user = null, overlay = null;
-// Canvas sync is a paid feature: Standard ($4.99/month, stored as "pro"), Plus, Premium ("advanced") or Premium Max. The database enforces it too.
-var PAID = { pro: 1, plus: 1, advanced: 1, premium: 1, premium_max: 1 }, PRO_PRICE = '$4.99/month', plan = null;
+// Canvas sync is a paid feature: Standard (4.99 a month, stored as "pro"), Plus, Enterprise ("advanced") or Enterprise Max. The database enforces it too.
+var PAID = { pro: 1, plus: 1, advanced: 1, premium: 1, premium_max: 1 }, plan = null;
+// The same numbers in dollars, pounds or euros: show the sign the website will charge in.
+var SIGNS = { usd: '$', gbp: '£', eur: '€' }, currency = get('asterris-currency'), PRO_PRICE, PLUS_PRICE;
+function prices() { var s = SIGNS[currency] || '$'; PRO_PRICE = s + '4.99/month'; PLUS_PRICE = s + '8.99/month'; }
+prices();
+function askCurrency() {
+  fetch(SITE + '/api/where').then(function (r) { return r.json(); }).then(function (d) {
+    if (d && SIGNS[d.currency] && d.currency !== currency) { currency = d.currency; set('asterris-currency', currency); prices(); paintRail(); }
+  }).catch(function () { });
+}
 var REMOTE = { plus: 1, advanced: 1, premium: 1, premium_max: 1 }; // plans with remote control
 // The backend needs the signed-in session for canvas hosts and handoff (handoff.js): sent on sign-in, plan check and token refresh.
 var session = null;
@@ -38,7 +47,7 @@ function loadPlan() {
 
 /* ---------- start screen ---------- */
 function screen(view, msg) {
-  if (overlay) overlay.remove(); overlay = mk('div', 'ag-back'); var box = mk('div', 'ag-box');
+  if (overlay) overlay.remove(); overlay = mk('div', 'ag-back'); overlay.dataset.view = view; var box = mk('div', 'ag-box');
   var logo = mk('img', 'ag-logo'); logo.src = 'logo.png'; logo.alt = ''; box.appendChild(logo);
   if (view === 'choose') {
     box.append(mk('h2', null, 'Welcome to Asterris'), mk('p', null, 'Your agents always run on this computer. Choose where your canvas is saved.'));
@@ -107,6 +116,24 @@ function startSync(justSignedIn) {
     status = 'idle'; syncing = false; paintRail(); // the backend saves and fetches the canvases (core/canvassync.js)
   });
 }
+// Plans are bought in the browser, so look again when you come back to the window (and now and then).
+var checking = false, checkedAt = 0;
+function recheckPlan(asked) {
+  if (!sb || !user || get(LS.mode) !== 'cloud' || checking || syncing || (!asked && Date.now() - checkedAt < 20000)) return;
+  checking = true; checkedAt = Date.now();
+  var was = plan, who = user.id;
+  loadPlan().then(function (p) {
+    checking = false;
+    if (!user || user.id !== who) return;
+    if (p == null) { plan = was; if (asked) toast('Couldn’t check your plan. Check your connection.'); return; }
+    if (p === was) { if (asked) toast('You’re on ' + (PLAN_NAMES[p] || p) + '.'); return; }
+    status = PAID[p] ? 'idle' : 'locked'; postCloud(); paintRail();
+    if (PAID[p] && overlay && overlay.dataset.view === 'upgrade') close();
+    if (was != null) toast('You’re now on ' + (PLAN_NAMES[p] || p) + '.');
+  });
+}
+window.addEventListener('focus', function () { recheckPlan(false); });
+setInterval(function () { recheckPlan(false); }, 10 * 60 * 1000);
 /* ---------- signing out ---------- */
 var leaving = false;
 function forget() { user = null; plan = null; session = null; syncing = false; status = 'idle'; announcePlan(null); postCloud(); }
@@ -130,7 +157,7 @@ function cloudOn() { set(LS.mode, 'cloud'); paintRail(); startSync(true); }
 function cloudOff() { set(LS.mode, 'local'); paintRail(); postCloud(); toast('Cloud save off: working locally'); }
 
 /* ---------- account section in Settings ---------- */
-var PLAN_NAMES = { local: 'Free', pro: 'Standard', plus: 'Plus', advanced: 'Premium', premium: 'Premium', premium_max: 'Premium Max' };
+var PLAN_NAMES = { local: 'Free', pro: 'Standard', plus: 'Plus', advanced: 'Enterprise', premium: 'Enterprise', premium_max: 'Enterprise Max' };
 var acct = null, acctSig = '';
 function acctRow(title, desc, buttons) {
   var r = mk('div', 'st-row'), l = mk('div', 'st-l'); l.append(mk('b', null, title), mk('span', 'dim', desc)); r.appendChild(l);
@@ -144,17 +171,20 @@ function paintAccount() {
   else if (mode !== 'cloud') rows.push([user.email, 'Working locally: cloud save is off.', ['Turn cloud save on', 'Sign out']]);
   else rows.push([user.email, (plan ? (PLAN_NAMES[plan] || plan) + ' plan. ' : '') + 'Signing out affects only this computer.', ['Account on the website', 'Sign out']]);
   if (user && mode === 'cloud' && plan) {
-    rows.push(['This computer: ' + (h.device || 'unnamed'), !REMOTE[plan] ? 'Using canvases on your other computers needs Plus.'
-      : (d.settings && d.settings.remoteControl) ? 'Your other computers can use its canvases.'
-        : 'Your other computers can’t use its canvases. To allow it, turn on “Allow remote control” under Handoff between computers.', []]);
+    rows.push(['This computer: ' + (h.device || 'unnamed'), !REMOTE[plan] ? 'Using canvases from your other computers or phone needs Plus (' + PLUS_PRICE + ').'
+      : (d.settings && d.settings.remoteControl) ? 'Your other devices can use its canvases.'
+        : 'Your other devices can’t use its canvases. To allow it, turn on “Allow remote control” under Handoff between computers.', REMOTE[plan] ? [] : ['Get Plus', 'Check my plan again']]);
     (d.boards || []).forEach(function (b) {
       var bi = h.boards && h.boards[b.id], rs = d.remoteStatus; if (!bi || bi.mine || bi.pending || bi.released) return;
       rows.push([b.name + ' runs on ' + (bi.host || 'another computer'),
         rs && rs.board === b.id ? (rs.live ? 'Connected.' : rs.note) : bi.online ? 'That computer is online. Open this canvas to connect.' : 'That computer is offline.', []]);
     });
   }
+  var u = window.AsterisUpdate && AsterisUpdate.status && AsterisUpdate.status();
+  if (u && u.current) rows.push(['Asterris ' + u.current, u.state === 'downloading' ? 'Downloading ' + u.version + '…' : u.state === 'ready' || u.state === 'manualAvailable' ? u.version + ' is available: use the Update button, bottom left.'
+    : u.state === 'latest' ? 'This is the latest version.' : u.state === 'error' ? 'Couldn’t check for updates. Check your connection.' : 'Checks for new versions by itself.', ['Check for updates']]);
   var sig = JSON.stringify(rows); if (sig === acctSig && acct.childNodes.length > 1) return; acctSig = sig;
-  var ACT = { 'Sign in': function () { screen('signin'); }, 'Sign out': signOut, 'Turn cloud save on': cloudOn, 'Account on the website': function () { openSite('/account.html'); } };
+  var ACT = { 'Get Plus': function () { openSite('/plans.html'); }, 'Check my plan again': function () { recheckPlan(true); }, 'Check for updates': function () { post_({ type: 'checkUpdate' }); toast('Checking for updates…'); }, 'Sign in': function () { screen('signin'); }, 'Sign out': signOut, 'Turn cloud save on': cloudOn, 'Account on the website': function () { openSite('/account.html'); } };
   acct.textContent = ''; acct.appendChild(mk('h3', null, 'Account'));
   rows.forEach(function (r) { acct.appendChild(acctRow(r[0], r[1], r[2].map(function (n) { return [n, ACT[n]]; }))); });
 }
@@ -192,6 +222,7 @@ function accountMenu() {
 
 /* ---------- boot ---------- */
 function start() {
+  askCurrency();
   if (window.supabase) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'asterris-auth' }, realtime: { params: { eventsPerSecond: 20 } } });
   window.AsterrisAccount = { sb: sb, site: SITE, refresh: refreshNow, syncStatus: function (s) { if (get(LS.mode) === 'cloud' && user && status !== 'locked') { status = s; paintRail(); } } };
   if (sb) sb.auth.onAuthStateChange(function (ev, s) {

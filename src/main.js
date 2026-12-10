@@ -12,6 +12,13 @@ const toUI = (m) => { if (win && !win.isDestroyed()) win.webContents.send('ui:ms
 
 /* ---------- updates: checks www.asterriscode.com/downloads (latest.yml), downloads in the background, installs on restart ---------- */
 let updater = null, update = { state: 'idle', version: '', current: app.getVersion() };
+let checkNow = null, checkedAt = 0;
+// at start, every 10 minutes, and on coming back to the window: a new version shows up without a restart
+function keepChecking(check) {
+  checkNow = () => { checkedAt = Date.now(); if (update.state !== 'downloading') check(); };
+  setTimeout(checkNow, 8000); setInterval(checkNow, 10 * 60 * 1000);
+  win.on('focus', () => { if (Date.now() - checkedAt > 2 * 60 * 1000) checkNow(); });
+}
 function sendUpdate() { toUI({ type: 'update', ...update }); }
 function setupUpdates() {
   if (!app.isPackaged) { update.state = 'dev'; return; } // running from source: nothing to update
@@ -24,8 +31,7 @@ function setupUpdates() {
   updater.on('update-downloaded', (i) => { update = { ...update, state: 'ready', version: i.version }; sendUpdate(); });
   updater.on('update-not-available', () => { update.state = 'latest'; sendUpdate(); });
   updater.on('error', (e) => { update = { ...update, state: 'error', error: String((e && e.message) || e).slice(0, 200) }; sendUpdate(); });
-  const check = () => updater.checkForUpdates().catch(() => {});
-  setTimeout(check, 8000); setInterval(check, 60 * 60 * 1000);
+  keepChecking(() => updater.checkForUpdates().catch(() => {}));
 }
 
 // self-built Macs can't install an update themselves: just say when there is a newer version
@@ -35,7 +41,7 @@ function watchForNewMac() {
   const check = () => fetch('https://www.asterriscode.com/downloads/latest.yml', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : '')).then((t) => {
     const m = /^version:\s*(\d+\.\d+\.\d+)/m.exec(t); if (m && newer(m[1])) { update = { ...update, state: 'manualAvailable', version: m[1] }; sendUpdate(); }
   }).catch(() => {});
-  setTimeout(check, 8000); setInterval(check, 60 * 60 * 1000);
+  keepChecking(check);
 }
 
 app.whenReady().then(() => {
@@ -57,7 +63,7 @@ ipcMain.on('ui:post', (_e, m) => { try {
     if (m && m.type === 'titlebar') { nativeTheme.themeSource = m.dark ? 'dark' : 'light'; if (m.bg) win.setBackgroundColor(m.bg); return; }
     if (m && m.type === 'installUpdate') { if (updater && update.state === 'ready') { core?.shutdown(); updater.quitAndInstall(false, true); } return; }
     if (m && m.type === 'clipboardWrite') { require('electron').clipboard.writeText(String(m.text || '')); return; } // works without window focus, unlike navigator.clipboard
-    if (m && m.type === 'checkUpdate') { if (updater) updater.checkForUpdates().catch(() => {}); else sendUpdate(); return; }
+    if (m && m.type === 'checkUpdate') { if (checkNow) checkNow(); sendUpdate(); return; }
     if (m && (m.type === 'saveExport' || m.type === 'captureExport')) { saveExport(m).catch((e) => toUI({ type: 'toast', text: 'Export failed: ' + e.message })); return; }
     core.handle(m); } catch (e) { console.error(e); } });
 // Figure exports: the page sends text (SVG/CSV/JSON) or a PNG, or asks for a screen capture of a rect; the user picks where to save.

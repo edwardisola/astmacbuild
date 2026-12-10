@@ -341,11 +341,29 @@ function frameSrc(u){
   if(/^file:/i.test(u)&&location.protocol!=='file:'){var p=u.replace(/^file:\/+/i,'');return '/local/'+p.split('/').map(function(s,i){return i===0&&/^[a-z]:$/i.test(s)?s:encodeURIComponent(decodeURIComponent(s));}).join('/');}
   return u;
 }
+// Addresses only the computer running the canvas can see: files on its disk, its own servers, machines on its own network.
+function hostOnly(u){
+  u=String(u||'').trim();
+  if(/^file:/i.test(u)||/^[a-z]:[\\/]/i.test(u))return true;
+  if(!/^https?:/i.test(u))return false;
+  var h;try{h=new URL(u).hostname.toLowerCase().replace(/\.$/,'');}catch(e){return false;}
+  if(h.charAt(0)==='[')return /^\[(::1?|f[cd][0-9a-f]{2}:.*|fe80:.*)\]$/.test(h);
+  return h.indexOf('.')<0||/\.(localhost|local|internal|lan|home\.arpa)$/.test(h)||/^(0|10|127)\.\d+\.\d+\.\d+$/.test(h)||/^(192\.168|169\.254|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(h);
+}
+// the computer a canvas runs on, when that isn't this one
+function runsOn(el){
+  var d=window.AsterisFull,h=d&&d.handoff,bi=h&&h.boards&&h.boards[el.boardId||'main'];
+  return bi&&!bi.mine&&!bi.pending?bi.host||'another computer':'';
+}
 function showFrame(c,url,blocked){
-  var src=frameSrc(url),key=src+(blocked?'|x':'');if(c.frameUrl===key)return;c.frameUrl=key;
-  var show=!!src&&!blocked;
+  var away=hostOnly(url)?runsOn(c.el):''; // loading it here would fail, or show something else that happens to run here
+  var src=frameSrc(url),key=src+(blocked?'|x':'')+(away?'|away '+away:'');if(c.frameUrl===key)return;c.frameUrl=key;
+  var show=!!src&&!blocked&&!away;
   c.frame.style.display=show?'block':'none';c.ph.style.display=show?'none':'';
-  if(blocked){c.ph.textContent='';var host='';try{host=new URL(url).host;}catch(e){}
+  if(away){c.ph.textContent='';
+    c.ph.appendChild(mk('div',null,'This asset is not visible from this machine. Please view it on your root device.'));
+    c.ph.appendChild(mk('div','cv-phsub','It runs on '+away+'.'));}
+  else if(blocked){c.ph.textContent='';var host='';try{host=new URL(url).host;}catch(e){}
     c.ph.appendChild(mk('div',null,host+' doesn’t allow being shown inside other apps.'));
     var b=mk('button','cv-openext','Open in a new tab ↗');b.onclick=function(){window.open(url,'_blank');};c.ph.appendChild(b);
     c.ph.appendChild(mk('div','cv-phsub','For a live preview, point this card at a local file or a localhost dev server.'));}

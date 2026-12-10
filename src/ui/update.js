@@ -33,11 +33,14 @@ function paint() {
   var acts = mk('div', 'up-acts'); acts.append(go, later);
   card.textContent = '';
   card.append(mk('b', null, 'Update available'), mk('p', null, 'Asterris ' + info.version + ' is out. You have ' + info.current + '.' +
-    (mac ? ' On a Mac you update by rebuilding it.' : failed ? ' The download didn’t finish.' : ' Asterris restarts to install it, so let your workers finish first.')), acts);
+    (mac ? ' On a Mac, download the new installer and replace the app.' : failed ? ' The download didn’t finish.' : ' Asterris restarts to install it, so let your workers finish first.')), acts);
   card.style.left = left; card.style.bottom = bottom;
 }
+var last = null; // for the version row in Settings
+function status() { return last; }
 function show(u) {
   window.AsterisVersion = u.current;
+  if (u.state !== 'checking') last = { state: u.state, version: u.version, current: u.current };
   if (u.state === 'checking') return; // keep what is on screen while it looks again
   var has = u.state === 'downloading' || u.state === 'ready' || u.state === 'manualAvailable' || (u.state === 'error' && !!info);
   info = has ? { state: u.state, version: u.version, current: u.current, percent: u.percent } : null;
@@ -70,5 +73,5 @@ function render(d) {
   document.body.appendChild(dlg);
 }
 window.addEventListener('resize', function () { if (info) paint(); });
-window.AsterisUpdate = { show: show, render: render };
+window.AsterisUpdate = { show: show, render: render, status: status };
 })();
