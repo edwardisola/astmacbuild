@@ -16,7 +16,6 @@
 /* zoom performance (canvas.js): stretch the drawn picture while zooming; don't draw the contents of off-screen blocks */
 .cv-view.zooming .cv-world{will-change:transform}
 .nd.off>.nd-chat,.nd.off>.nd-out,.nd.off>.nd-term,.cv-card.off>.cv-body{content-visibility:hidden}
-@property --lod{syntax:'<number>';inherits:false;initial-value:0}
 @property --iz{syntax:'<number>';inherits:false;initial-value:1}
 .cv-card{position:absolute;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:8px;
   box-shadow:0 2px 10px rgba(0,0,0,.25);min-width:160px;min-height:100px;overflow:hidden}
@@ -169,7 +168,7 @@ input.nd-name{flex:1;min-width:0;background:transparent;border:1px solid transpa
 .nd-prep{display:none;flex:none;align-items:center;gap:7px;padding:2px 14px 6px;font-size:11.5px;color:var(--dim)}
 .nd.introing .nd-prep{display:flex}
 /* a worker resized too small collapses into a puck-sized tile */
-.nd.mini .nd-lod{display:flex!important;opacity:1!important;pointer-events:auto;cursor:grab}
+.nd.mini .nd-lod{visibility:visible!important;opacity:1!important;pointer-events:auto;cursor:grab}
 .nd.mini .nd-lodname{font-size:15px}.nd.mini .nd-lodst{font-size:10px}.nd.mini .nd-lod{gap:6px}
 .nd.mini>*:not(.nd-lod):not(.nd-site):not(.nd-rs){visibility:hidden}
 .nd.mini .nd-rs{z-index:6}
@@ -635,11 +634,16 @@ body.cv-dragging iframe,body.linking iframe{pointer-events:none}
 .pn-gdot.s-needsinput{outline:2px solid var(--warn);outline-offset:1px;animation:ndPulse 1s ease-in-out infinite}
 .pn-gsum{font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* ---------- zoomed-out view: workers become solid colour blocks ---------- */
-.nd-lod{position:absolute;inset:0;border-radius:inherit;background:var(--wc,var(--accent));opacity:0;pointer-events:none;z-index:5;display:none;
-  flex-direction:column;align-items:center;justify-content:center;gap:calc(6px * var(--iz,1));color:#fff;text-align:center;padding:8%;overflow:hidden}
-.cv-view.lod-on .nd-lod{display:flex;opacity:var(--lod)}
+.nd-lod{position:absolute;inset:0;border-radius:inherit;background:var(--wc,var(--accent));opacity:0;visibility:hidden;pointer-events:none;z-index:5;display:flex;
+  flex-direction:column;align-items:center;justify-content:center;gap:calc(6px * var(--iz,1));color:#fff;text-align:center;padding:8%;overflow:hidden;transition:opacity .2s ease,visibility 0s linear .2s}
+.nd-lod>*{transform:scale(.86);transition:transform .26s cubic-bezier(.2,.8,.2,1)}
+.cv-view.lod-on .nd-lod{opacity:1;visibility:visible;transition:opacity .2s ease}
+.cv-view.lod-on:not(.lod-full) .nd-lod{will-change:opacity} /* the fade runs on the graphics card */
+.cv-view.lod-on .nd-lod>*,.nd.mini .nd-lod>*{transform:none}
 /* turning into a colour block: the corners round off as the colour fades in (the radius is in screen pixels, so it looks the same at any zoom) */
-.cv-view.lod-on .nd:not(.mini):not(.x){border-radius:calc(3px + var(--lod) * 15px * var(--iz,1))!important} /* beats the global 3px square-corner rule */
+.cv-view.lod-on .nd:not(.mini):not(.x){border-radius:calc(3px + 15px * var(--iz,1))!important} /* beats the global 3px square-corner rule */
+.cv-view.lod-on .nd{transition:transform .45s cubic-bezier(.5,0,.2,1),border-radius .2s ease}
+.cv-view.lod-full:not(.puck) .nd{transition:transform .45s cubic-bezier(.5,0,.2,1)} /* once solid, the radius follows the zoom exactly */
 /* solid colour blocks: grab a worker anywhere to drag it around the canvas */
 .cv-view.lod-full .nd-lod{pointer-events:auto;cursor:grab}
 .cv-view.lod-full .nd-lod:active{cursor:grabbing}
@@ -741,8 +745,14 @@ body.cv-dragging iframe,body.linking iframe{pointer-events:none}
 .ky-warn{color:var(--bad);font-size:12px}.ky-foot{color:var(--dim);font-size:11.5px;margin:12px 0 0}
 .nd-auth{max-width:120px}
 /* update banner */
-.up-bar{position:fixed;right:16px;bottom:16px;z-index:10002;display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:9px 12px;font-size:12.5px;box-shadow:0 10px 30px rgba(0,0,0,.3)}
-.up-go{background:var(--accent);color:#fff;border:0;border-radius:6px;padding:5px 12px;font:inherit;font-weight:600;cursor:pointer}
+/* update notice beside the account button (update.js) */
+.up-badge{position:fixed;z-index:10003;height:30px;padding:0 12px;border-radius:15px;background:var(--accent);color:var(--bg);border:0;font:600 12px "Segoe UI",system-ui,sans-serif;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.3)}
+.up-card{position:fixed;z-index:10003;width:262px;background:var(--panel);border:1px solid var(--accent);border-radius:10px;padding:11px 13px;font-size:12.5px;line-height:1.45;box-shadow:0 12px 30px rgba(0,0,0,.35)}
+.up-card b{display:block;font-size:13px;margin-bottom:3px}
+.up-card p{margin:0 0 9px;color:var(--dim)}
+.up-acts{display:flex;align-items:center;gap:10px}
+.up-go{background:var(--accent);color:var(--bg);border:0;border-radius:6px;padding:5px 12px;font:inherit;font-weight:600;cursor:pointer}
+.up-go:disabled{opacity:.55;cursor:default}
 .up-later{background:none;border:0;color:var(--dim);font:inherit;cursor:pointer}
 /* agent setup wizard (setup.js) */
 .su-back{position:fixed;inset:0;z-index:19000;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(6px)}
@@ -929,7 +939,7 @@ body[data-theme=dusk] .cd{--tk-c:#7f848e;--tk-s:#98c379;--tk-n:#d19a66;--tk-k:#c
 .nd-site::before{content:'';position:absolute;inset:-12px;border-radius:50%}
 .nd-site:hover{transform:scale(1.35)}
 /* ---- shell tabs beside workers: fade out as workers turn into colour blocks, gone at pucks ---- */
-.cv-view.lod-on .sh-layer{opacity:calc(1 - var(--lod) * 2);pointer-events:none}
+.sh-layer{transition:opacity .15s ease}.cv-view.lod-on .sh-layer{opacity:0;pointer-events:none}
 .cv-view.lod-full .sh-layer,.cv-view.puck .sh-layer{display:none}
 /* ---- chat history: marker at the top (load earlier / start of conversation) ---- */
 .nc-top{align-self:center;font-size:11px;color:var(--dim);padding:2px 10px;border-radius:10px;opacity:.85;user-select:none}
@@ -961,7 +971,7 @@ body.linking .nd-hit{pointer-events:none} /* existing links never catch the mous
 .ib-st{font-size:10.5px;color:var(--dim)}.ib-pop.st-working .ib-st{color:var(--warn)}.ib-pop.st-needs .ib-st{color:var(--bad);font-weight:600}.ib-pop.st-done .ib-st{color:var(--ok)}
 .ib-x{background:transparent;border:0;color:var(--dim);cursor:pointer;font-size:14px;padding:0 2px}.ib-x:hover{color:var(--text)}
 .ib-body{padding:8px 10px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:var(--text);line-height:1.4;user-select:text}
-.cv-view.lod-on .ib-layer{opacity:calc(1 - var(--lod) * 2);pointer-events:none}
+.ib-layer{transition:opacity .15s ease}.cv-view.lod-on .ib-layer{opacity:0;pointer-events:none}
 .cv-view.lod-full .ib-layer,.cv-view.puck .ib-layer{display:none}
 @media (prefers-reduced-motion:reduce){.ib-tab.st-working,.ib-tab.st-needs{animation:none}}
 

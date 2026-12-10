@@ -15,7 +15,7 @@ let updater = null, update = { state: 'idle', version: '', current: app.getVersi
 function sendUpdate() { toUI({ type: 'update', ...update }); }
 function setupUpdates() {
   if (!app.isPackaged) { update.state = 'dev'; return; } // running from source: nothing to update
-  if (process.platform === 'darwin') { update.state = 'manual'; return; } // macOS auto-update needs an Apple-signed build; self-built Macs update by pulling + rebuilding
+  if (process.platform === 'darwin') { watchForNewMac(); return; } // macOS auto-update needs an Apple-signed build; self-built Macs update by pulling + rebuilding
   try { updater = require('electron-updater').autoUpdater; } catch (e) { console.error('updater unavailable', e); return; }
   updater.autoDownload = true; updater.autoInstallOnAppQuit = true;
   updater.on('checking-for-update', () => { update.state = 'checking'; sendUpdate(); });
@@ -25,7 +25,17 @@ function setupUpdates() {
   updater.on('update-not-available', () => { update.state = 'latest'; sendUpdate(); });
   updater.on('error', (e) => { update = { ...update, state: 'error', error: String((e && e.message) || e).slice(0, 200) }; sendUpdate(); });
   const check = () => updater.checkForUpdates().catch(() => {});
-  setTimeout(check, 8000); setInterval(check, 4 * 60 * 60 * 1000);
+  setTimeout(check, 8000); setInterval(check, 60 * 60 * 1000);
+}
+
+// self-built Macs can't install an update themselves: just say when there is a newer version
+function watchForNewMac() {
+  update.state = 'manual';
+  const newer = (v) => { const a = v.split('.').map(Number), b = app.getVersion().split('.').map(Number); for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
+  const check = () => fetch('https://www.asterriscode.com/downloads/latest.yml', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : '')).then((t) => {
+    const m = /^version:\s*(\d+\.\d+\.\d+)/m.exec(t); if (m && newer(m[1])) { update = { ...update, state: 'manualAvailable', version: m[1] }; sendUpdate(); }
+  }).catch(() => {});
+  setTimeout(check, 8000); setInterval(check, 60 * 60 * 1000);
 }
 
 app.whenReady().then(() => {

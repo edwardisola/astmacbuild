@@ -62,42 +62,48 @@ var viewTimer=0;function saveView(){clearTimeout(viewTimer);viewTimer=setTimeout
 var lastZ=0,zIdle=0,zRaster=1,zWait=false;
 function zoomLayer(){
   if(zoom===lastZ)return;var first=!lastZ;lastZ=zoom;if(first||!view)return;
+  if(view.classList.contains('lod-full')){clearTimeout(zIdle);zIdle=0;view.classList.remove('zooming');return;} // solid colour blocks are cheap: redraw them sharp every frame
   var on=view.classList.contains('zooming');
   if(on&&(zoom>zRaster*2||zoom<zRaster/2)){view.classList.remove('zooming');on=false;zWait=true;requestAnimationFrame(function(){requestAnimationFrame(function(){zWait=false;});});}
   if(!on&&!zWait){view.classList.add('zooming');zRaster=zoom;}
   clearTimeout(zIdle);zIdle=setTimeout(function(){zIdle=0;view.classList.remove('zooming');settle();},180);
 }
-// --lod / --iz drive the colour blocks only. They don't inherit (canvas.css @property) and are set on just the elements that
-// read them, and only while blocks are showing: setting them on the whole view restyled every element at every zoom step.
-// Mid-zoom they move in small steps, so the blocks aren't redrawn on every frame; at rest they are exact.
-var lodNow=0,lodSet=0,izSet=0;
+// Colour blocks switch at a threshold and animate on their own clock (canvas.css), rather than being half faded at whatever
+// zoom the wheel stops on. lod-on: fading in. lod-full: solid, so the contents underneath stop being drawn.
+var blocks=false,solidT=0;
+function setBlocks(on){
+  if(on===blocks)return;blocks=on;clearTimeout(solidT);view.classList.toggle('lod-on',on);
+  if(on)solidT=setTimeout(function(){view.classList.add('lod-full');view.classList.remove('zooming');cull();},260);else view.classList.remove('lod-full');
+}
+// --iz (1/zoom) keeps block names and corners the same size on screen. It doesn't inherit (canvas.css @property) and is set on
+// just the elements that read it: setting it on the whole view restyled every element at every zoom step.
 function paintLod(){
-  if(!world||lodNow<=0.01)return;
-  if(!zIdle||Math.abs(lodNow-lodSet)>=0.1||Math.abs(1/zoom/izSet-1)>=0.08||(lodNow===1)!==(lodSet===1)){lodSet=lodNow;izSet=1/zoom;}
-  var l=lodSet.toFixed(3),iz=izSet.toFixed(3);
-  [].forEach.call(world.querySelectorAll('.nd,.nd-lod,.nd-lodname,.nd-lodst,.sh-layer,.ib-layer'),function(n){n.style.setProperty('--lod',l);n.style.setProperty('--iz',iz);});
+  if(!world||!blocks)return;var iz=(1/zoom).toFixed(3);
+  [].forEach.call(world.querySelectorAll('.nd,.nd-lod,.nd-lodname,.nd-lodst'),function(n){n.style.setProperty('--iz',iz);});
 }
 // Blocks well outside the view skip drawing their contents (canvas.css .off). Coming into view they are restored at once;
 // leaving it, they are only hidden when the zoom is at rest. The block holding the caret is never hidden.
-var viewW=0,viewH=0;
+var viewW=0,viewH=0,cullMore=0;
 function cull(){
   if(!view||!world)return;if(!viewW||!viewH){viewW=view.clientWidth;viewH=view.clientHeight;if(!viewW||!viewH)return;}
-  var x0=(-viewW*0.5-pan.x)/zoom,x1=(viewW*1.5-pan.x)/zoom,y0=(-viewH*0.5-pan.y)/zoom,y1=(viewH*1.5-pan.y)/zoom,a=document.activeElement;
+  var x0=(-viewW*0.5-pan.x)/zoom,x1=(viewW*1.5-pan.x)/zoom,y0=(-viewH*0.5-pan.y)/zoom,y1=(viewH*1.5-pan.y)/zoom,a=document.activeElement,solid=view.classList.contains('lod-full'),back=4; // restoring many at once would stall a frame
   [].forEach.call(world.querySelectorAll('.nd,.cv-card'),function(n){
     var s=n.style,l=parseFloat(s.left)||0,t=parseFloat(s.top)||0,w=parseFloat(s.width),h=parseFloat(s.height);
-    var off=w>0&&h>0&&(l>x1||l+w<x0||t>y1||t+h<y0)&&!n.contains(a);
-    if(off===n.classList.contains('off')||(off&&zIdle))return;
+    var off=w>0&&h>0&&(l>x1||l+w<x0||t>y1||t+h<y0||(solid&&n.classList.contains('nd')&&!n.classList.contains('mini')))&&!n.contains(a);
+    if(off===n.classList.contains('off')||(off&&zIdle&&!solid))return;
+    if(!off&&--back<0){if(!cullMore)cullMore=requestAnimationFrame(function(){cullMore=0;cull();});return;}
     n.classList.toggle('off',off);
     if(!off&&window.AsterisNodes&&AsterisNodes.wake&&n.classList.contains('nd'))AsterisNodes.wake(n.dataset.id);
   });
 }
 function settle(){paintLod();cull();}
 window.AsterisSettle=settle;
-function applyPan(){saveView();zoomLayer();
-  // zoomed out past legibility: workers fade into solid colour blocks over a short range (~0.42 to ~0.32 zoom), after the light level
+function applyPan(){saveView();
+  // zoomed out past legibility (~0.39 and below; back above 0.42): workers become solid colour blocks
   var VS=(window.AsterisState&&AsterisState.settings)||{},lz=(+VS.colourBlockZoomPct||42)/100,pz=(+VS.puckZoomPct||20)/100;
-  if(view){var lod=VS.colourBlocks===false?0:Math.max(0,Math.min(1,(lz-zoom)/0.1));lodNow=lod;paintLod();
-    view.classList.toggle('lod-on',lod>0.01);view.classList.toggle('lod-full',lod>0.97);
+  if(view)setBlocks(VS.colourBlocks!==false&&zoom<(blocks?lz:lz-0.03));
+  zoomLayer();
+  if(view){paintLod();
     // fully zoomed out: everything collapses into little pucks and links become straight centre-to-centre lines
     var pk=view.classList.contains('puck'),pk2=VS.pucks!==false&&(pk?zoom<pz+0.03:zoom<=pz);
     if(pk2!==pk){view.classList.toggle('puck',pk2);if(window.AsterisNodes&&AsterisNodes.redraw)AsterisNodes.redraw();queueBounds(true);}}

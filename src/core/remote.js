@@ -8,6 +8,9 @@
 // Part of the Asterris desktop app backend (runs in the Electron main process).
 const crypto = require('crypto'), fs = require('fs'), path = require('path');
 const { pathToFileURL } = require('url');
+const VERSION = require('../../package.json').version;
+// versions before 0.2.8 send no version at all, so '' counts as older
+const older = (v) => { if (!v) return true; const a = String(v).split('.').map(Number), b = VERSION.split('.').map(Number); for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); return false; };
 
 const PLANS = { plus: 1, advanced: 1, premium: 1, premium_max: 1 }; // plans with remote control (the database enforces it too)
 const WATCH_RETRY = 2500, WATCH_EVERY = 8000, WATCH_TTL = 25000, ALIVE_MS = 4000, STALE_MS = 15000;
@@ -39,6 +42,7 @@ class Remote {
     this.pending = new Map(); // viewer: command id -> { msg, to, at, tried, r, wait }
     this.wanted = new Map(); // viewer: file card id -> when it was last asked for
     this.parts = new Map(); this.toldAt = 0;
+    this.versions = new Map(); // other computer -> the Asterris version it sends
   }
   me() { return this.core.handoff.device.id; }
   bid(x) { return this.core.handoff.board(x); }
@@ -50,14 +54,14 @@ class Remote {
   /* ---------- transport ---------- */
   send(to, msg) {
     if (!this.connected) return;
-    const full = { ...msg, from: this.me(), to: [].concat(to) }, json = JSON.stringify(full);
+    const full = { ...msg, from: this.me(), to: [].concat(to), v: VERSION }, json = JSON.stringify(full);
     if (json.length <= CHUNK) { this.core.emit({ type: 'remoteOut', msg: full }); return; }
     const id = crypto.randomUUID(), n = Math.ceil(json.length / CHUNK);
     for (let i = 0; i < n; i++) this.core.emit({ type: 'remoteOut', msg: { from: full.from, to: full.to, part: { id, i, n, d: json.slice(i * CHUNK, (i + 1) * CHUNK) } } });
   }
   setConnected(on) {
     this.connected = !!on; this.core.lastJson = ''; this.asked.clear();
-    if (!on) { this.mirror.clear(); this.sent.clear(); this.watchers.clear(); this.parts.clear(); this.direct.clear(); this.terms.clear(); }
+    if (!on) { this.mirror.clear(); this.sent.clear(); this.watchers.clear(); this.parts.clear(); this.direct.clear(); this.terms.clear(); this.versions.clear(); }
     else this.core.emit({ type: 'remoteSelf', id: this.me() });
   }
   setDirect(ids) { this.direct = new Set([].concat(ids || [])); this.core.lastJson = ''; }
@@ -71,6 +75,7 @@ class Remote {
       if (e.got < e.d.length) return; this.parts.delete(p.id);
       try { msg = JSON.parse(e.d.join('')); } catch { return; }
     }
+    this.versions.set(msg.from, String(msg.v || ''));
     const fromHost = () => { const h = this.hostOf(msg.board); return !!h && h.device === msg.from; };
     switch (msg.t) {
       case 'watch': this.onWatch(msg); break;
@@ -274,9 +279,17 @@ class Remote {
     const now = Date.now(), a = this.asked.get(b) || { first: now };
     a.last = now; this.asked.set(b, a); this.send(h.device, { t: 'watch', board: b, full: !!full });
   }
+  // the open canvas runs on a computer that needs updating: it sends an older version, or it is online but never answers
+  outdated() {
+    const b = this.bid(this.core.activeBoard), h = this.hostOf(b), x = this.core.handoff;
+    if (!h || x.isMine(b) || !this.connected || !this.available() || this.refused.get(b) === 'off' && !this.versions.has(h.device)) return null;
+    const v = this.versions.get(h.device), a = this.asked.get(b), out = { device: h.device, name: h.name || 'the other computer', version: v || '' };
+    if (v !== undefined) return older(v) ? { ...out, silent: false } : null;
+    return a && Date.now() - a.first > STALE_MS && x.online(x.rows[b]) ? { ...out, silent: true } : null;
+  }
   // put the host's canvas into the state this computer's window is about to get
   overlay(s) {
-    const x = this.core.handoff;
+    const x = this.core.handoff, old = this.outdated(); if (old) s.outdatedHost = old;
     for (const board of this.core.boards) {
       const b = board.id; if (x.isMine(b) || !x.hosts[b]) continue;
       const host = x.hosts[b].name || 'another computer', m = this.fresh(b), on = (id) => this.bid(id) === b;

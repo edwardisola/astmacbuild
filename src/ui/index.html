@@ -151,7 +151,7 @@ function render(d){
   renderBoards(d);renderWork(d);
   const A=d.activeBoard||"main",inB=x=>(x.boardId||x.board||"main")===A,ws2=d.workers.filter(inB),ids=new Set(ws2.map(w=>w.id));
   const d2=Object.assign({},d,{workers:ws2,elements:d.elements.filter(inB),links:d.links.filter(l=>ids.has(l.from)&&ids.has(l.to))});
-  window.AsterisFull=d;window.AsterisHandoff&&AsterisHandoff.render(d);window.AsterisCanvas&&AsterisCanvas.render(d2);window.AsterisNodes&&AsterisNodes.render(d2);window.AsterisChat&&AsterisChat.render(d)}
+  window.AsterisFull=d;window.AsterisHandoff&&AsterisHandoff.render(d);window.AsterisUpdate&&AsterisUpdate.render(d);window.AsterisCanvas&&AsterisCanvas.render(d2);window.AsterisNodes&&AsterisNodes.render(d2);window.AsterisChat&&AsterisChat.render(d)}
 let _wsig="";
 const WC={remote:"var(--dim)",idle:"var(--ok)",busy:"var(--warn)",needsinput:"var(--bad)",starting:"var(--accent)",shell:"var(--dim)",exited:"var(--dim)",queued:"var(--dim)"};
 function renderWork(d){
