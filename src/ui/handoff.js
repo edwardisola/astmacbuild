@@ -40,7 +40,18 @@ function badges(b, d) {
   var w = mk('span', 'bic'), c = mk('span', 'bi-cloud' + (i.cloud ? '' : ' off')), o = mk('span', 'bi-origin ' + i.o.cls);
   c.innerHTML = i.cloud ? CLOUD : CLOUD_OFF; c.title = i.cloudTip; o.innerHTML = i.o.icon; o.title = i.o.tip; w.append(c, o); return w;
 }
-function render(d) { S = d; } // the tabs paint the icons (index.html renderBoards); nothing else to draw
+function render(d) { S = d; strip(d); } // the tabs paint the icons (index.html renderBoards)
+// the open canvas runs on another computer and there's no live view: say why, once it has had a moment to connect
+var bar = null, downKey = '', downAt = 0, later = 0;
+function strip(d) {
+  var r = d && d.remoteStatus, down = !!r && !r.live, key = down ? r.board : '';
+  if (key !== downKey) { downKey = key; downAt = Date.now(); clearTimeout(later); if (down) later = setTimeout(function () { strip(S); }, 3100); }
+  if (!down || Date.now() - downAt < 3000) { if (bar) { bar.remove(); bar = null; } return; }
+  var host = document.getElementById('m-canvas'); if (!host) return;
+  var t = 'Not connected to ' + r.host + '. ' + r.note;
+  if (!bar) { bar = mk('div', 'ho-strip'); host.appendChild(bar); }
+  if (bar.textContent !== t) bar.textContent = t;
+}
 // extra items for the canvas tab's right-click menu (index.html boardMenu)
 function menu(item, b, d) {
   var h = d.handoff, bi = h && h.boards && h.boards[b.id]; if (!bi) return;

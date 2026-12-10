@@ -249,6 +249,7 @@ class Remote {
     const name = h.name || 'the other computer';
     if (!x.active()) return 'Sign in with canvas sync to use it from here.';
     if (!this.available()) return 'Using it from here is part of Plus.';
+    if (x.syncedAt && !x.rows[b]) return `Your account doesn’t list ${name} as running this canvas. Check both computers are signed in to the same account.`;
     if (this.refused.get(b) === 'off') return `Remote control is off on ${name}. Turn it on there: Settings → Handoff between computers → Allow remote control.`;
     if (x.rows[b] && !x.online(x.rows[b])) return `${name} is offline.`;
     if (!this.connected) return 'Connecting to your account…';
@@ -293,6 +294,7 @@ class Remote {
     for (const board of this.core.boards) {
       const b = board.id; if (x.isMine(b) || !x.hosts[b]) continue;
       const host = x.hosts[b].name || 'another computer', m = this.fresh(b), on = (id) => this.bid(id) === b;
+      if (this.bid(s.activeBoard) === b) s.remoteStatus = { board: b, host, live: !!m, note: m ? '' : this.note(b) }; // said on screen, not only in tooltips
       if (!m) { const note = this.note(b); for (const w of s.workers) if (on(w.board)) w.remote = { host, live: false, note }; continue; }
       const k = (key, other) => (m.keys.has(key) ? m.keys.get(key) : other), order = k('order', { workers: [], elements: [] });
       const local = new Set(s.workers.filter((w) => on(w.board)).map((w) => w.id));

@@ -123,7 +123,7 @@ function build(){ // settings page, built once; every change autosaves
   const row=el("div","st-row");const lt=el("div","st-l");lt.append(el("b",null,"Theme"),el("span","dim","Colours for the whole app, including charts and figures."));
   const sw=el("div","themes");
   Object.entries(THEMES).forEach(([k,[bg,fg]])=>{const s=el("div","sw",k);s.style.background=bg;s.style.color=fg;s.dataset.k=k;s.onclick=()=>{cfg.theme=k;cfgBase.theme=k;applyTheme(k);post({type:"settings",value:{theme:k}});mark()};sw.append(s)});
-  row.append(lt,sw);ap.append(row);if(window.AsterisWatermark)ap.append(AsterisWatermark.row());root.append(ap);
+  row.append(lt,sw);ap.append(row);if(window.AsterisWatermark)ap.append(AsterisWatermark.row());if(window.AsterisAccountCard)AsterisAccountCard(root);root.append(ap);
   if(window.AsterisSetup)AsterisSetup.settingsCard(root);
   GROUPS.forEach(([title,items])=>{
     const card=el("section","st-card");card.append(el("h3",null,title));

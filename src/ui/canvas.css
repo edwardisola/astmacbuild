@@ -1090,3 +1090,8 @@ main.on{animation:scrIn .18s ease-out}
 @keyframes rtSpin{to{transform:rotate(360deg)}}
 @keyframes rtRing{0%{opacity:.8;transform:scale(.9)}100%{opacity:0;transform:scale(1.25)}}
 @media (prefers-reduced-motion:reduce){.rt-s *{animation:none!important}.rt-pop{transition:opacity .15s}}
+/* account section in Settings, and the "not connected" strip on a canvas that runs elsewhere */
+.ag-acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.ag-act{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 12px;font:inherit;cursor:pointer}
+.ag-act:hover{border-color:var(--accent)}
+.ho-strip{position:absolute;top:46px;left:50%;transform:translateX(-50%);z-index:60;width:max-content;max-width:min(640px,90%);background:var(--panel);color:var(--text);border:1px solid var(--warn);border-radius:8px;padding:7px 14px;font-size:12.5px;line-height:1.45;text-align:center;box-shadow:0 8px 22px rgba(0,0,0,.3)}

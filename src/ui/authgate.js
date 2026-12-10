@@ -59,14 +59,22 @@ function screen(view, msg) {
       go.disabled = true; out.textContent = '';
       sb.auth.signInWithPassword({ email: em.value.trim(), password: pw.value }).then(function (r) {
         go.disabled = false;
-        if (r.error) { out.textContent = /confirm/i.test(r.error.message) ? 'Please confirm your email first (check your inbox).' : r.error.message; return; }
+        if (r.error) { out.textContent = /confirm/i.test(r.error.message) ? 'Please confirm your email first (check your inbox).' : /invalid login/i.test(r.error.message) ? 'That email and password don’t match. Press “Forgot password?” to set a new one (also if you used to sign in with Google).' : r.error.message; return; }
         set(LS.mode, 'cloud'); user = r.data.user; close(); paintRail(); startSync(true);
-      });
+      }, function () { go.disabled = false; out.textContent = 'Can’t reach the sign-in service. Check your connection.'; });
     };
     var links = mk('div', 'ag-links'), up = mk('button', 'ag-skip', 'Create an account'), fg = mk('button', 'ag-skip', 'Forgot password?'), back = mk('button', 'ag-skip', 'Back');
     up.type = fg.type = back.type = 'button';
     up.onclick = function () { openSite('/account.html?mode=signup'); out.textContent = 'Create your account in the browser, confirm your email, then sign in here.'; };
-    fg.onclick = function () { openSite('/account.html'); };
+    fg.onclick = function () { // sent from here: the website would show whoever is signed in to the browser instead
+      var to = em.value.trim();
+      if (!to || !em.checkValidity()) { out.textContent = 'Type your email above, then press “Forgot password?”.'; em.focus(); return; }
+      if (!sb) { out.textContent = 'Can’t reach the sign-in service. Check your connection.'; return; }
+      fg.disabled = true; out.textContent = 'Sending…';
+      sb.auth.resetPasswordForEmail(to, { redirectTo: SITE + '/account.html' }).then(function (r) {
+        fg.disabled = false; out.textContent = r.error ? r.error.message : 'If that email has an account, a link to set a new password is on its way. Then sign in here.';
+      }, function () { fg.disabled = false; out.textContent = 'Can’t reach the sign-in service. Check your connection.'; });
+    };
     back.onclick = function () { screen('choose'); };
     links.append(up, fg, back); box.append(f, links);
     setTimeout(function () { em.focus(); }, 30);
@@ -99,6 +107,60 @@ function startSync(justSignedIn) {
     status = 'idle'; syncing = false; paintRail(); // the backend saves and fetches the canvases (core/canvassync.js)
   });
 }
+/* ---------- signing out ---------- */
+var leaving = false;
+function forget() { user = null; plan = null; session = null; syncing = false; status = 'idle'; announcePlan(null); postCloud(); }
+// only this computer (the library's default signs out every computer on the account), and it works even if the server can't be reached
+function signOut() {
+  if (!sb || leaving) return; leaving = true;
+  var done = false, finish = function () {
+    if (done) return; done = true; leaving = false;
+    set('asterris-auth', null);
+    forget(); set(LS.mode, null); paintRail(); screen('choose'); toast('Signed out on this computer');
+  };
+  sb.auth.signOut({ scope: 'local' }).then(finish, finish); setTimeout(finish, 6000);
+}
+// the sign-in ended on its own (revoked, or too old to renew): show it, instead of still looking signed in
+function signedOutElsewhere() {
+  if (!user) return; var was = get(LS.mode);
+  forget(); paintRail();
+  if (was === 'cloud') screen('signin', 'This computer was signed out. Sign in again to keep syncing.');
+}
+function cloudOn() { set(LS.mode, 'cloud'); paintRail(); startSync(true); }
+function cloudOff() { set(LS.mode, 'local'); paintRail(); postCloud(); toast('Cloud save off: working locally'); }
+
+/* ---------- account section in Settings ---------- */
+var PLAN_NAMES = { local: 'Free', pro: 'Standard', plus: 'Plus', advanced: 'Premium', premium: 'Premium', premium_max: 'Premium Max' };
+var acct = null, acctSig = '';
+function acctRow(title, desc, buttons) {
+  var r = mk('div', 'st-row'), l = mk('div', 'st-l'); l.append(mk('b', null, title), mk('span', 'dim', desc)); r.appendChild(l);
+  if (buttons && buttons.length) { var a = mk('div', 'ag-acts'); buttons.forEach(function (b) { var x = mk('button', 'ag-act', b[0]); x.onclick = b[1]; a.appendChild(x); }); r.appendChild(a); }
+  return r;
+}
+function paintAccount() {
+  if (!acct || !acct.isConnected) return;
+  var d = window.AsterisFull || window.AsterisState || {}, h = d.handoff || {}, mode = get(LS.mode), rows = [];
+  if (!user) rows.push(['Not signed in', 'Sign in to sync your canvases and use your other computers.', ['Sign in']]);
+  else if (mode !== 'cloud') rows.push([user.email, 'Working locally: cloud save is off.', ['Turn cloud save on', 'Sign out']]);
+  else rows.push([user.email, (plan ? (PLAN_NAMES[plan] || plan) + ' plan. ' : '') + 'Signing out affects only this computer.', ['Account on the website', 'Sign out']]);
+  if (user && mode === 'cloud' && plan) {
+    rows.push(['This computer: ' + (h.device || 'unnamed'), !REMOTE[plan] ? 'Using canvases on your other computers needs Plus.'
+      : (d.settings && d.settings.remoteControl) ? 'Your other computers can use its canvases.'
+        : 'Your other computers can’t use its canvases. To allow it, turn on “Allow remote control” under Handoff between computers.', []]);
+    (d.boards || []).forEach(function (b) {
+      var bi = h.boards && h.boards[b.id], rs = d.remoteStatus; if (!bi || bi.mine || bi.pending || bi.released) return;
+      rows.push([b.name + ' runs on ' + (bi.host || 'another computer'),
+        rs && rs.board === b.id ? (rs.live ? 'Connected.' : rs.note) : bi.online ? 'That computer is online. Open this canvas to connect.' : 'That computer is offline.', []]);
+    });
+  }
+  var sig = JSON.stringify(rows); if (sig === acctSig && acct.childNodes.length > 1) return; acctSig = sig;
+  var ACT = { 'Sign in': function () { screen('signin'); }, 'Sign out': signOut, 'Turn cloud save on': cloudOn, 'Account on the website': function () { openSite('/account.html'); } };
+  acct.textContent = ''; acct.appendChild(mk('h3', null, 'Account'));
+  rows.forEach(function (r) { acct.appendChild(acctRow(r[0], r[1], r[2].map(function (n) { return [n, ACT[n]]; }))); });
+}
+window.AsterisAccountCard = function (root) { acct = mk('section', 'st-card'); acctSig = ''; root.appendChild(acct); paintAccount(); };
+setInterval(function () { if (acct && acct.offsetParent) paintAccount(); }, 1000);
+
 /* ---------- account button in the left rail ---------- */
 function paintRail() {
   var rail = document.getElementById('rail'); if (!rail) return;
@@ -109,19 +171,19 @@ function paintRail() {
     if (m.avatar_url) { var img = mk('img'); img.src = m.avatar_url; img.referrerPolicy = 'no-referrer'; img.alt = ''; b.appendChild(img); } else b.appendChild(document.createTextNode((user.email || '?')[0].toUpperCase()));
     b.appendChild(mk('i', 'ag-dot s-' + status));
     b.dataset.tip = (m.full_name || user.email) + ' · ' + ({ saving: 'saving to cloud…', saved: 'saved to cloud', error: 'cloud save failed', idle: 'cloud save on', locked: 'canvas sync needs Standard (' + PRO_PRICE + ')' }[status]);
-  } else { b.appendChild(document.createTextNode('☁')); b.dataset.tip = 'Working locally · click to sign in and save to the cloud'; }
+  } else { b.appendChild(document.createTextNode('☁')); b.dataset.tip = user ? 'Working locally · signed in as ' + user.email : 'Working locally · click to sign in and save to the cloud'; }
+  paintAccount();
 }
 function accountMenu() {
-  if (get(LS.mode) !== 'cloud' || !user) { screen('signin'); return; }
+  if (!user) { screen('signin'); return; }
   var old = document.querySelector('.ag-menu'); if (old) { old.remove(); return; }
-  var menu = mk('div', 'ag-menu'), r = document.querySelector('.ag-me').getBoundingClientRect();
+  var menu = mk('div', 'ag-menu'), r = document.querySelector('.ag-me').getBoundingClientRect(), on = get(LS.mode) === 'cloud';
   menu.style.left = (r.right + 8) + 'px'; menu.style.bottom = (window.innerHeight - r.bottom) + 'px';
   menu.appendChild(mk('div', 'ag-mhead', user.email));
-  menu.appendChild(mk('div', 'ag-mstat', { saving: 'Saving…', saved: 'All changes saved to your account', error: 'Couldn’t save. Will retry automatically', idle: 'Changes save automatically', locked: 'Canvas sync is part of Standard (' + PRO_PRICE + '). Your canvas stays on this computer.' }[status]));
-  (status === 'locked' ? [['Upgrade to Standard', function () { openSite('/plans.html'); }], ['Check my plan again', function () { startSync(true); }]] : []).concat([
-   ['Account on the website', function () { openSite('/account.html'); }],
-   ['Work locally (stop cloud save)', function () { set(LS.mode, 'local'); paintRail(); postCloud(); toast('Cloud save off: working locally'); }],
-   ['Sign out', function () { sb.auth.signOut().then(function () { user = null; plan = null; session = null; announcePlan(null); postCloud(); status = 'idle'; set(LS.mode, null); paintRail(); screen('choose'); }); }]]).forEach(function (it) {
+  menu.appendChild(mk('div', 'ag-mstat', !on ? 'Working locally: cloud save is off' : { saving: 'Saving…', saved: 'All changes saved to your account', error: 'Couldn’t save. Will retry automatically', idle: 'Changes save automatically', locked: 'Canvas sync is part of Standard (' + PRO_PRICE + '). Your canvas stays on this computer.' }[status]));
+  (!on ? [['Turn cloud save on', cloudOn]] : status === 'locked' ? [['Upgrade to Standard', function () { openSite('/plans.html'); }], ['Check my plan again', function () { startSync(true); }]] : []).concat([
+   ['Account on the website', function () { openSite('/account.html'); }]]).concat(on ? [['Work locally (stop cloud save)', cloudOff]] : []).concat([
+   ['Sign out', signOut]]).forEach(function (it) {
     var d = mk('div', 'ag-mitem', it[0]); d.onclick = function () { menu.remove(); it[1](); }; menu.appendChild(d);
   });
   document.body.appendChild(menu);
@@ -132,7 +194,11 @@ function accountMenu() {
 function start() {
   if (window.supabase) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'asterris-auth' }, realtime: { params: { eventsPerSecond: 20 } } });
   window.AsterrisAccount = { sb: sb, site: SITE, refresh: refreshNow, syncStatus: function (s) { if (get(LS.mode) === 'cloud' && user && status !== 'locked') { status = s; paintRail(); } } };
-  if (sb) sb.auth.onAuthStateChange(function (ev, s) { session = s || null; if (s && s.user) user = s.user; if (plan != null || !s) postCloud(); });
+  if (sb) sb.auth.onAuthStateChange(function (ev, s) {
+    session = s || null; if (s && s.user) user = s.user;
+    if (ev === 'SIGNED_OUT' && !leaving) { setTimeout(signedOutElsewhere, 0); return; }
+    if (plan != null || !s) postCloud();
+  });
   Promise.resolve().then(function () { return sb ? sb.auth.getUser() : { data: {} }; }).then(function (r) {
     user = (r && r.data && r.data.user) || null; var mode = get(LS.mode);
     keepSignedIn();
