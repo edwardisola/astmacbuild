@@ -18,7 +18,7 @@ APP=/tmp/app/Asterris.app
 codesign --verify --deep --strict --verbose=2 "$APP" > "$LOG" 2>&1 || fail "signature check failed"
 echo "signature ok"
 
-ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Asterris" .github/smoke-pty.js "$APP" > "$LOG" 2>&1 || fail "terminal check failed"
+ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Asterris" .github/smoke-pty.js "$APP" > "$LOG" 2>&1 || { find "$APP" \( -name spawn-helper -o -name pty.node \) -exec ls -l {} + >> "$LOG" 2>&1; fail "terminal check failed"; }
 echo "terminal ok"
 
 ASTERRIS_HOME="$(mktemp -d)" "$APP/Contents/MacOS/Asterris" > "$LOG" 2>&1 &
