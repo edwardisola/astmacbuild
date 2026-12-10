@@ -1,9 +1,17 @@
-# Asterris for macOS: build it yourself
+# Asterris for macOS
 
-This repo contains everything needed to build the **Asterris desktop app** for a Mac.
 Asterris is an infinite canvas for running AI coding agents (Claude Code, Codex, Gemini CLI) side by side on your own computer.
 
-It takes about 5 minutes, and you don't need an Apple developer account.
+## Download
+
+| Your Mac | Installer |
+|---|---|
+| Apple Silicon (M1 and newer) | [Asterris-arm64.dmg](https://github.com/edwardisola/astmacbuild/releases/latest/download/Asterris-arm64.dmg) |
+| Intel | [Asterris-x64.dmg](https://github.com/edwardisola/astmacbuild/releases/latest/download/Asterris-x64.dmg) |
+
+Open the file and drag Asterris into Applications. The app isn't registered with Apple yet, so macOS blocks it the first time: try to open it, then go to **System Settings → Privacy & Security** and press **Open Anyway**. Then see section 4 to install a coding agent.
+
+The rest of this page is for building it yourself instead, which takes about 5 minutes and needs no Apple developer account.
 
 ---
 
@@ -45,7 +53,7 @@ Not sure which you have? Apple menu → **About This Mac**: "Chip: Apple M…" m
 2. Drag **Asterris** into **Applications**.
 3. Open it from Applications or Launchpad.
 
-Because you built it on your own Mac, it should open straight away. If macOS ever says the app "can't be opened" or "is from an unidentified developer", right-click the app → **Open** → **Open**. You only need to do that once.
+Because you built it on your own Mac, it should open straight away. If macOS ever says the app "can't be opened" or "is from an unidentified developer", go to **System Settings → Privacy & Security** and press **Open Anyway**. You only need to do that once.
 
 ## 4. Install at least one coding agent
 
