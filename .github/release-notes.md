@@ -1,5 +1,7 @@
 Asterris for macOS.
 
+Asterris can now bring in notes another AI tool saved for it, as instruction cards (from 0.2.12).
+
 | Your Mac | Download |
 |---|---|
 | Apple Silicon (M1 and newer) | `Asterris-arm64.dmg` |
