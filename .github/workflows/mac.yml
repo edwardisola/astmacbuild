@@ -1,0 +1,78 @@
+name: Mac installers
+
+# Builds the .dmg installers whenever the version changes, checks they work, and publishes them under Releases.
+# The website links to releases/latest/download/Asterris-arm64.dmg and Asterris-x64.dmg.
+on:
+  push:
+    branches: [main]
+    paths: ['package.json', '.github/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-installers
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26, arch: arm64 }
+          - { os: macos-26-intel, arch: x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Build
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --mac --${{ matrix.arch }} -c.mac.target=dmg -c.afterPack=./.github/adhoc-sign.js --publish never
+      - name: Check the installer works
+        run: |
+          set -e
+          mkdir -p /tmp/mnt /tmp/app
+          hdiutil attach dist/*.dmg -nobrowse -mountpoint /tmp/mnt
+          cp -R /tmp/mnt/Asterris.app /tmp/app/
+          hdiutil detach /tmp/mnt
+          APP=/tmp/app/Asterris.app
+          codesign --verify --deep --strict "$APP" && echo "signature ok"
+          ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Asterris" .github/smoke-pty.js "$APP"
+          ASTERRIS_HOME="$(mktemp -d)" "$APP/Contents/MacOS/Asterris" > /tmp/app.log 2>&1 &
+          PID=$!
+          sleep 25
+          kill -0 $PID || { echo "the app closed by itself:"; cat /tmp/app.log; exit 1; }
+          echo "app still running after 25 s"
+          kill $PID
+          cp dist/*.dmg "Asterris-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dmg-${{ matrix.arch }}
+          path: Asterris-${{ matrix.arch }}.dmg
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          V=$(node -p "require('./package.json').version")
+          if gh release view "v$V" >/dev/null 2>&1; then
+            gh release upload "v$V" out/*.dmg --clobber
+          else
+            gh release create "v$V" out/*.dmg --target "$GITHUB_SHA" --latest --title "Asterris $V for macOS" --notes-file .github/release-notes.md
+          fi
