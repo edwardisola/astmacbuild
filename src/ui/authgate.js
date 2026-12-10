@@ -15,6 +15,8 @@ function toast(t) { if (window.AsterisToast) AsterisToast(t); }
 function openSite(path) { try { window.open(SITE + path, '_blank'); } catch (e) { } }
 
 var sb = null, user = null, overlay = null;
+var GOOGLE_LOGO = '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.7 1.2 9.2 3.6l6.9-6.9C35.9 2.4 30.5 0 24 0 14.6 0 6.5 5.4 2.6 13.2l8 6.2C12.5 13.7 17.8 9.5 24 9.5z"/><path fill="#4285F4" d="M47 24.6c0-1.6-.2-3.1-.4-4.6H24v9h12.9c-.6 3-2.3 5.5-4.800 7.200l7.700 6c4.5-4.200 7.2-10.4 7.2-17.600z"/><path fill="#FBBC05" d="M10.500 28.600c-.5-1.500-.8-3-.8-4.600s.3-3.1.8-4.6l-8-6.2C.9 16.500 0 20.100 0 24s.9 7.500 2.6 10.800z"/><path fill="#34A853" d="M24 48c6.5 0 11.900-2.100 15.900-5.800l-7.700-6c-2.2 1.500-4.900 2.300-8.200 2.300-6.200 0-11.5-4.200-13.5-9.9l-8 6.2C6.5 42.600 14.600 48 24 48z"/></svg>';
+var OFFLINE = 'Can’t reach the sign-in service. Check your connection.';
 // Canvas sync is a paid feature: Standard (4.99 a month, stored as "pro"), Plus, Enterprise ("advanced") or Enterprise Max. The database enforces it too.
 var PAID = { pro: 1, plus: 1, advanced: 1, premium: 1, premium_max: 1 }, plan = null;
 // The same numbers in dollars, pounds or euros: show the sign the website will charge in.
@@ -59,16 +61,25 @@ function screen(view, msg) {
   } else if (view === 'signin') {
     box.append(mk('h2', null, 'Sign in to Asterris'));
     var f = mk('form', 'ag-form'), em = mk('input'), pw = mk('input'), go = mk('button', 'ag-go', 'Sign in'), out = mk('p', 'ag-msg', msg || '');
+    var gg = mk('button', 'ag-google'), or = mk('div', 'ag-or', 'or'), terms = mk('div', 'ag-terms');
+    gg.type = 'button'; gg.innerHTML = GOOGLE_LOGO + '<span>Continue with Google</span>';
+    gg.onclick = function () { // the main process opens the browser and brings the answer back (google.js)
+      if (!sb) { out.textContent = OFFLINE; return; }
+      out.textContent = 'Finish signing in in your browser, then come back here.'; post_({ type: 'googleSignIn' });
+    };
+    var tl = mk('button', null, 'Terms'), pl = mk('button', null, 'Privacy Policy'); tl.type = pl.type = 'button';
+    tl.onclick = function () { openSite('/terms.html'); }; pl.onclick = function () { openSite('/privacy.html'); };
+    terms.append('By continuing you agree to the ', tl, ' and ', pl, '.');
     em.type = 'email'; em.placeholder = 'Email'; em.required = true; em.autocomplete = 'email';
     pw.type = 'password'; pw.placeholder = 'Password'; pw.required = true; pw.autocomplete = 'current-password';
     [em, pw].forEach(function (i) { i.onkeydown = function (e) { e.stopPropagation(); }; });
     f.append(em, pw, go, out);
     f.onsubmit = function (e) {
       e.preventDefault(); if (!sb) { out.textContent = 'Can’t reach the sign-in service. Check your connection.'; return; }
-      go.disabled = true; out.textContent = '';
+      go.disabled = true; out.textContent = ''; post_({ type: 'googleCancel' });
       sb.auth.signInWithPassword({ email: em.value.trim(), password: pw.value }).then(function (r) {
         go.disabled = false;
-        if (r.error) { out.textContent = /confirm/i.test(r.error.message) ? 'Please confirm your email first (check your inbox).' : /invalid login/i.test(r.error.message) ? 'That email and password don’t match. Press “Forgot password?” to set a new one (also if you used to sign in with Google).' : r.error.message; return; }
+        if (r.error) { out.textContent = /confirm/i.test(r.error.message) ? 'Please confirm your email first (check your inbox).' : /invalid login/i.test(r.error.message) ? 'That email and password don’t match. If you signed up with Google, use “Continue with Google”. Otherwise press “Forgot password?”.' : r.error.message; return; }
         set(LS.mode, 'cloud'); user = r.data.user; close(); paintRail(); startSync(true);
       }, function () { go.disabled = false; out.textContent = 'Can’t reach the sign-in service. Check your connection.'; });
     };
@@ -84,8 +95,8 @@ function screen(view, msg) {
         fg.disabled = false; out.textContent = r.error ? r.error.message : 'If that email has an account, a link to set a new password is on its way. Then sign in here.';
       }, function () { fg.disabled = false; out.textContent = 'Can’t reach the sign-in service. Check your connection.'; });
     };
-    back.onclick = function () { screen('choose'); };
-    links.append(up, fg, back); box.append(f, links);
+    back.onclick = function () { post_({ type: 'googleCancel' }); screen('choose'); };
+    links.append(up, fg, back); box.append(gg, or, f, links, terms);
     setTimeout(function () { em.focus(); }, 30);
   } else if (view === 'upgrade') { // signed in on the free plan
     box.append(mk('h2', null, 'Canvas sync is part of Standard'), mk('p', null, 'You’re signed in. Standard (' + PRO_PRICE + ') keeps your canvas in sync with your account, so you can open it on any computer. Without it, everything keeps working on this computer.'));
@@ -100,6 +111,17 @@ function screen(view, msg) {
   overlay.appendChild(box); document.body.appendChild(overlay);
 }
 function close() { if (overlay) overlay.remove(); overlay = null; }
+// the browser's answer to "Continue with Google"
+function googleResult(d) {
+  var out = overlay && overlay.dataset.view === 'signin' && overlay.querySelector('.ag-msg');
+  var say = function (t) { if (out) out.textContent = t; else toast(t); }, failed = 'Sign-in didn’t finish. Please try again.';
+  if (d.error || !sb) { say(d.error === 'offline' || !sb ? OFFLINE : d.error === 'timeout' ? 'Sign-in timed out. Press “Continue with Google” to try again.' : d.error === 'port' ? 'Another program is in the way of Google sign-in. Restart your computer, or sign in with email.' : failed); return; }
+  say('Signing you in…');
+  sb.auth.setSession(d.session).then(function (r) {
+    if (r.error || !r.data.user) { say(failed); return; }
+    set(LS.mode, 'cloud'); user = r.data.user; session = r.data.session; close(); paintRail(); startSync(true);
+  }, function () { say(OFFLINE); });
+}
 
 /* ---------- plan check ---------- */
 var syncing = false, status = 'idle';
@@ -224,7 +246,7 @@ function accountMenu() {
 function start() {
   askCurrency();
   if (window.supabase) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'asterris-auth' }, realtime: { params: { eventsPerSecond: 20 } } });
-  window.AsterrisAccount = { sb: sb, site: SITE, refresh: refreshNow, syncStatus: function (s) { if (get(LS.mode) === 'cloud' && user && status !== 'locked') { status = s; paintRail(); } } };
+  window.AsterrisAccount = { sb: sb, site: SITE, refresh: refreshNow, google: googleResult, syncStatus: function (s) { if (get(LS.mode) === 'cloud' && user && status !== 'locked') { status = s; paintRail(); } } };
   if (sb) sb.auth.onAuthStateChange(function (ev, s) {
     session = s || null; if (s && s.user) user = s.user;
     if (ev === 'SIGNED_OUT' && !leaving) { setTimeout(signedOutElsewhere, 0); return; }

@@ -1103,3 +1103,11 @@ main.on{animation:scrIn .18s ease-out}
 .im-list summary{cursor:pointer;font-weight:600;font-size:13px}
 .im-list pre{white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--dim);margin:8px 0 0;user-select:text}
 .im-row{display:flex;justify-content:center;gap:18px}
+
+/* Continue with Google on the sign-in screen (authgate.js) */
+.ag-google{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;margin-top:12px;padding:10px;background:#fff;color:#1f1f1f;border:1px solid #dadce0;border-radius:8px;font:inherit;font-weight:600;cursor:pointer}
+.ag-google:hover{background:#f6f7f8}.ag-form .ag-go{text-align:center}
+.ag-or{display:flex;align-items:center;gap:10px;margin:12px 0 6px;color:var(--dim);font-size:12px}
+.ag-or::before,.ag-or::after{content:"";flex:1;height:1px;background:var(--line)}
+.ag-terms{margin-top:14px;color:var(--dim);font-size:11px;line-height:1.5}
+.ag-terms button{background:none;border:0;padding:0;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}

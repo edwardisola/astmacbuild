@@ -1,6 +1,6 @@
 Asterris for macOS.
 
-Asterris can now bring in notes another AI tool saved for it, as instruction cards (from 0.2.12).
+Asterris can now bring in notes another AI tool saved for it, as instruction cards (from 0.2.12). You can sign in with Google (from 0.2.13).
 
 | Your Mac | Download |
 |---|---|

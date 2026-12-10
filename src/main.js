@@ -9,6 +9,10 @@ if (!app.requestSingleInstanceLock()) { app.quit(); }
 else app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.focus(); } });
 
 const toUI = (m) => { if (win && !win.isDestroyed()) win.webContents.send('ui:msg', m); };
+const google = require('./google').createGoogleSignIn({ open: (url) => shell.openExternal(url), done: (result) => {
+  toUI({ type: 'googleSignIn', ...result });
+  if (result.session && win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); app.focus({ steal: true }); win.focus(); } // back from the browser
+} });
 
 /* ---------- updates: checks www.asterriscode.com/downloads (latest.yml), downloads in the background, installs on restart ---------- */
 let updater = null, update = { state: 'idle', version: '', current: app.getVersion() };
@@ -63,6 +67,8 @@ ipcMain.on('ui:post', (_e, m) => { try {
     if (m && m.type === 'titlebar') { nativeTheme.themeSource = m.dark ? 'dark' : 'light'; if (m.bg) win.setBackgroundColor(m.bg); return; }
     if (m && m.type === 'installUpdate') { if (updater && update.state === 'ready') { core?.shutdown(); updater.quitAndInstall(false, true); } return; }
     if (m && m.type === 'clipboardWrite') { require('electron').clipboard.writeText(String(m.text || '')); return; } // works without window focus, unlike navigator.clipboard
+    if (m && m.type === 'googleSignIn') { google.start(); return; }
+    if (m && m.type === 'googleCancel') { google.cancel(); return; }
     if (m && m.type === 'checkUpdate') { if (checkNow) checkNow(); sendUpdate(); return; }
     if (m && (m.type === 'saveExport' || m.type === 'captureExport')) { saveExport(m).catch((e) => toUI({ type: 'toast', text: 'Export failed: ' + e.message })); return; }
     core.handle(m); } catch (e) { console.error(e); } });
