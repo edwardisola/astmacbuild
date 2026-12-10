@@ -141,8 +141,9 @@
     keys.forEach(function (k) { post_(k[0] === 'w' ? { type: 'closeWorker', id: k.slice(2) } : { type: 'elementDelete', id: k.slice(2) }); });
     sel = {}; paintSel();
   }
-  var selT = 0;
-  function postSel() { clearTimeout(selT); selT = setTimeout(function () { post_({ type: 'selection', ids: Object.keys(sel) }); }, 150); }
+  var selT = 0, selSent = '';
+  // only when it changes: every message makes the backend send the canvas again, and this runs on every redraw
+  function postSel() { clearTimeout(selT); selT = setTimeout(function () { var ids = Object.keys(sel), k = ids.join(); if (k === selSent) return; selSent = k; post_({ type: 'selection', ids: ids }); }, 150); }
   function paintSel() {
     postSel();
     document.querySelectorAll('.nd').forEach(function (n) { n.classList.toggle('multi', !!sel['w:' + n.dataset.id]); });

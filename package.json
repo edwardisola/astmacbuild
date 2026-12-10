@@ -1,6 +1,6 @@
 {
   "name": "asterris-desktop",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",

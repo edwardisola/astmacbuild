@@ -340,6 +340,8 @@ class Remote {
     }
   }
   fail(r, error) {
+    // a folder card waits for its answer, so it always gets one; without it the card asked again on every redraw and froze the window
+    if (r.type === 'folderLs') { this.core.emit({ type: 'folderLs', reqId: r.reqId, id: r.id, sub: r.sub || '', error, entries: [] }); return; }
     if (r.type === 'send') this.core.emit({ type: 'remoteSend', id: r.id, ref: r.ref, ok: false, error, text: r.text });
     else if (r.type === 'attach') this.core.emit({ type: 'attached', id: r.id, ref: r.ref, error });
     else if (r.type !== 'chatOlder' && Date.now() - this.toldAt > 3000) { this.toldAt = Date.now(); this.core.toast(error); }
@@ -408,7 +410,7 @@ class Remote {
     if (size > limit) { this.fail(r, `Too large to send to ${name}${this.direct.has(h.device) ? '' : ' while there is no direct connection'}.`); return true; }
     const id = crypto.randomUUID(), cmd = { t: 'cmd', id, board: b, msg, label, name: x.device.name };
     if (!NO_ACK[r.type]) {
-      this.pending.set(id, { msg: cmd, to: h.device, at: Date.now(), tried: Date.now(), name, retry: size < RETRY_MAX, wait: CMD_TIMEOUT + size / 200, r: { type: r.type, id: r.id, ref: r.ref, text: r.type === 'send' ? r.text : undefined } });
+      this.pending.set(id, { msg: cmd, to: h.device, at: Date.now(), tried: Date.now(), name, retry: size < RETRY_MAX, wait: CMD_TIMEOUT + size / 200, r: { type: r.type, id: r.id, ref: r.ref, reqId: r.reqId, sub: r.sub, text: r.type === 'send' ? r.text : undefined } });
     }
     this.send(h.device, cmd); return true;
   }

@@ -33,7 +33,8 @@ function build(c, el) {
 }
 function go(c, sub, force) {
   var x = c.fx; if (!force && x.data && x.sub === sub && !x.data.error) return;
-  x.sub = sub; var id = ++req; pending[id] = c; x.loading = id; x.root.classList.add('loading');
+  if (x.loading && x.asked === sub && Date.now() - x.askedAt < 15000) return; // still waiting for this one
+  x.sub = sub; x.asked = sub; x.askedAt = Date.now(); var id = ++req; pending[id] = c; x.loading = id; x.root.classList.add('loading');
   post_({ type: 'folderLs', id: x.el.id, sub: sub, reqId: id });
 }
 function paint(c) {
@@ -79,7 +80,11 @@ function layout(c) { /* sizing is CSS: the explorer flexes to fill what's left o
 function check(c) {
   var x = c.fx; if (!x) return; var on = big(c) && !!(x.el.config && x.el.config.path);
   x.root.style.display = on ? '' : 'none';
-  if (on) { if (!x.data || x.path !== x.el.config.path) { x.path = x.el.config.path; x.data = null; x.sub = ''; go(c, '', true); } layout(c); }
+  if (on) {
+    if (x.path !== x.el.config.path) { x.path = x.el.config.path; x.data = null; x.sub = ''; x.loading = 0; }
+    if (!x.data) go(c, x.sub, true); // runs on every redraw: go() asks once and then waits
+    layout(c);
+  }
 }
 function attach(c, el) {
   if (!c.fx) { c.fx = build(c, el); cards[el.id] = c; }
@@ -90,7 +95,7 @@ function attach(c, el) {
 }
 function onLs(d) {
   var c = pending[d.reqId]; delete pending[d.reqId]; if (!c || !c.fx || c.fx.loading !== d.reqId) return;
-  var x = c.fx; x.root.classList.remove('loading'); x.data = d; x.sub = d.sub || ''; x.sig = ''; paint(c); layout(c);
+  var x = c.fx; x.loading = 0; x.root.classList.remove('loading'); x.data = d; x.sub = d.sub || ''; x.sig = ''; paint(c); layout(c);
 }
 // refresh open explorers every few seconds so new / changed files show up
 setInterval(function () { for (var id in cards) { var c = cards[id]; if (!c.root.isConnected) { delete cards[id]; continue; } if (c.fx.root.style.display !== 'none' && c.fx.open && !document.hidden) go(c, c.fx.sub, true); } }, 4000);

@@ -644,6 +644,9 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
   }
   tick() {
     if (this.remote.ctx) return; // in the middle of another computer's action: send state once it is done
+    // A short burst is fine, but never a stream: a loop between window and backend is held to 10 canvases a second.
+    const now = Date.now(); this.budget = Math.min(8, (this.budgetAt ? this.budget : 8) + (now - (this.budgetAt || now)) / 100); this.budgetAt = now;
+    if (this.budget < 1) { if (!this.later) this.later = setTimeout(() => { this.later = null; this.tick(); }, 100); return; }
     this.syncLinked();
     this.workers.forEach((w) => w.updateState()); this.checkAccess(); this.pollFigures(); this.telemetry.poll(); this.instruct.poll(); this.hub.afterTick(); this.hub.pollOutbox(); this.hub.pollGit(); this.hub.pollEmbeds(); this.hub.pollWatches(); this.refreshRepos(); this.handoff.tick(); this.canvasSync.tick(); this.remote.tick();
     const sel = this.find(this.selected) || this.workers[0]; if (sel) this.selected = sel.m.id;
@@ -659,7 +662,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
       }),
       events: this.hub.events.slice(-300), groups: this.hub.groups(), agents: this.agentScan || null, agentInstalls: this.installs || {}, apiKeys: this.keys.state(), git: this.hub.gitState(), diffs: this.hub.diffs.state(), links: this.links, elements: this.elements, ...this.assistant.state(), ...this.telemetry.state(), ...this.instruct.state(), ...this.handoff.state(), history: this.history.state(), screen: this.detail === 0 ? screen : '', title: '', routines: [], proposals: [], log: this.log.slice(-200), settings: this.settings };
     this.remote.publish(s); this.remote.overlay(s); // send ours to whoever is watching; show other computers' workers live
-    const j = JSON.stringify(s); if (j === this.lastJson) return; this.lastJson = j; this.listeners.forEach((cb) => cb(s));
+    const j = JSON.stringify(s); if (j === this.lastJson) return; this.lastJson = j; this.budget -= 1; this.listeners.forEach((cb) => cb(s));
   }
   handle(r) {
     if (r.type === 'remoteIn') { this.remote.receive(r.msg); return; }
@@ -805,6 +808,6 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     }
     this.save(); this.tick();
   }
-  shutdown() { this.save(); this.telemetry.shutdown(); try { this.handoff.shutdown(); } catch {} this.workers.forEach((w) => w.stop()); clearInterval(this.timer); }
+  shutdown() { this.save(); this.telemetry.shutdown(); try { this.handoff.shutdown(); } catch {} this.workers.forEach((w) => w.stop()); clearInterval(this.timer); clearTimeout(this.later); }
 }
 module.exports = { Core, Worker };
