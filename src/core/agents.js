@@ -35,6 +35,7 @@ function def(id, o) {
     models: [['', 'default']], efforts: false, autoMode: false, transcript: false, sessionIdUpFront: false, hasSession: null, findSession: null,
     auths: [['subscription', 'Own sign-in', '']], authFiles: () => [], authEnv: [], authCmd: null,
     busy: P.busy, needs: P.needs, idle: P.idle, needsFirst: false, argError: P.argError, versionArg: '--version',
+    voice: null, // { toggle: keys that start/stop its voice dictation, setup?: typed once per run first }
     args: () => '', headless: null, launchEnv: null, outdated: null, outdatedNote: '',
     // how folder access is enforced: 'sandbox' = the OS blocks writes outside its folders; 'rules' = the agent's own permission
     // rules keep it to its folders and it asks before anything else; 'none' = Asterris can only tell it which folders to use
@@ -65,6 +66,8 @@ const AGENTS = {
       if (/^[a-z]+$/.test(m.effort || '')) a += ' --effort ' + m.effort;
       return a;
     },
+    // /voice tap (claude.ai sign-in only, not API keys): Space starts when the prompt is empty, Space again stops, and 3+ words are sent
+    voice: { toggle: ' ', setup: '/voice tap\r' },
     busy: /esc to interrupt|to interrupt\)/i,
     needs: /Enter to confirm|Esc to cancel|Do you want to|trust this folder|Do you trust|Yes, proceed|Press Enter|to select ·|Esc to exit/i,
     idle: /\? for shortcuts|shift\+tab to cycle|bypass permissions on|accept edits on|plan mode on|auto mode on|manual mode on|for shortcuts/i,
@@ -111,6 +114,7 @@ const AGENTS = {
     signIn: 'Sign in with your Google account in the browser the first time a worker starts. (Its login is kept in the system keychain.)',
     models: [['', 'default'], ['gemini-4-neon', 'Gemini 4 Neon'], ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'], ['gemini-4-argon', 'Gemini 4 Argon'], ['gemini-4-carbon', 'Gemini 4 Carbon'], ['gemini-3.8-flash', 'Gemini 3.8 Flash'], ['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5']],
     args: (m, ctx) => join([withModel(m), ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-dir', true), ctx.resumed ? '-c' : '']), confine: 'rules',
+    voice: { toggle: '\x1b[15~' }, // F5 starts and stops its own recording; the text lands in its prompt
     busy: /esc to cancel|Thinking\.\.\. ?\d|Running command\.\.\./i,
     needs: /Run this command\?|Accept this file edit\?|Allow creation of this file\?|Allow access to this URL\?|Allow calling this tool\?|\(y\/n\)/i,
     idle: /\? for shortcuts|shift\+tab to cycle/i,

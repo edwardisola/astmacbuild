@@ -30,6 +30,8 @@ function setupUpdates() {
   if (process.platform === 'darwin') { watchForNewMac(); return; } // macOS auto-update needs an Apple-signed build; self-built Macs update by pulling + rebuilding
   try { updater = require('electron-updater').autoUpdater; } catch (e) { console.error('updater unavailable', e); return; }
   updater.autoDownload = true; updater.autoInstallOnAppQuit = true;
+  // channels: a beta build reads beta.yml, a production build reads latest.yml and is never offered a beta (RELEASING.md)
+  updater.channel = require('./version').isBeta(app.getVersion()) ? 'beta' : 'latest'; updater.allowPrerelease = false; updater.allowDowngrade = false;
   updater.on('checking-for-update', () => { update.state = 'checking'; sendUpdate(); });
   updater.on('update-available', (i) => { update = { ...update, state: 'downloading', version: i.version, percent: 0 }; sendUpdate(); });
   updater.on('download-progress', (p) => { update.percent = Math.round(p.percent || 0); sendUpdate(); });

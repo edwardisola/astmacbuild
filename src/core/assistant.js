@@ -41,7 +41,12 @@ Actions (refer to workers by their exact name, and to cards by their title or id
 {"do":"deleteCard","card":"title or id"}
 {"do":"bindCard","card":"title or id","worker":"Worker 1"}                   the worker can then write data into that card
 {"do":"theme","theme":"dark|light|dusk|dust"}
+{"do":"moveWorker","worker":"Worker 1","x":0,"y":0,"w":360,"h":270}        place a worker at canvas coordinates (w, h optional; x and y are its top-left corner). Or move it relative to another: {"do":"moveWorker","worker":"Worker 1","rightOf":"Worker 2"} (also leftOf, below, above), or by an offset: "dx":200,"dy":0
+{"do":"moveCard","card":"title or id","x":0,"y":0,"w":420,"h":300}           same for cards (also rightOf/leftOf/below/above/dx/dy); a group frame moves together with the workers inside it
+{"do":"arrange","layout":"tidy|grid|row|column","what":"all|workers|cards","order":["Worker 2","Worker 1"],"gap":60}   organise the canvas: tidy = workers in a grid with the cards in a band beneath; grid/row/column = one flowing layout. "order" is optional (names listed go first, in that order). Group frames stay around their workers, links are kept. Use this when asked to tidy, organise, clean up, line up or spread out.
+{"do":"fitView"}   zoom the view so everything is visible (do this after arranging)
 
+Positions: the snapshot gives every worker and card as x, y, w, h in canvas units (x grows right, y grows down). Workers are 360x270 by default. Keep at least 40 units between things so they never overlap.
 Rules: only act on what the user asked. If something is ambiguous or a name doesn't exist, ask in "reply" and return no actions.
 If the user just asks a question about the canvas, answer it in "reply" with no actions. Keep replies short and plain.
 The snapshot lists the agent CLIs installed on this computer (agents) with their model ids; each worker shows which agent it runs.`;
@@ -65,11 +70,11 @@ class Assistant {
     const c = this.core;
     const ws = c.workers.filter((w) => (w.m.boardId || 'main') === b).map((w) => {
       const t = c.chat(w), last = [...t].reverse().find((x) => x.role === 'assistant');
-      return { name: w.m.name, agent: w.m.agent || 'claude', state: w.state, folder: w.m.cwd, model: w.m.model || 'default', view: w.m.view || 'full', lastReply: last ? String(last.text).slice(0, 240) : '' };
+      return { name: w.m.name, agent: w.m.agent || 'claude', state: w.state, x: Math.round(w.m.x), y: Math.round(w.m.y), w: Math.round(w.m.w || 360), h: Math.round(w.m.h || 270), folder: w.m.cwd, model: w.m.model || 'default', view: w.m.view || 'full', lastReply: last ? String(last.text).slice(0, 240) : '' };
     });
     const name = (id) => (c.find(id) || {}).m?.name || (c.elements.find((e) => e.id === id) || {}).title || id;
     const groups = c.hub.groups();
-    const cards = c.elements.filter((e) => (e.boardId || 'main') === b).map((e) => ({ id: e.id, kind: e.kind, title: e.title, boundTo: e.workerId ? name(e.workerId) : undefined,
+    const cards = c.elements.filter((e) => (e.boardId || 'main') === b).map((e) => ({ id: e.id, kind: e.kind, title: e.title, x: Math.round(e.x), y: Math.round(e.y), w: Math.round(e.w), h: Math.round(e.h), boundTo: e.workerId ? name(e.workerId) : undefined,
       watches: e.config && e.config.targets && e.config.targets.length ? e.config.targets.map(name) : undefined, members: e.kind === 'group' ? (groups[e.id] || []).map(name) : undefined }));
     const here = new Set(c.workers.filter((w) => (w.m.boardId || 'main') === b).map((w) => w.m.id));
     const links = c.links.filter((l) => here.has(l.from) && here.has(l.to)).map((l) => ({ from: name(l.from), to: name(l.to), kind: l.kind }));
@@ -151,6 +156,77 @@ class Assistant {
     });
   }
 
+
+  // ---------- positions ----------
+  // rect of a worker (m) or card: always numbers
+  rect(o) { return { x: +o.x || 0, y: +o.y || 0, w: +o.w || 360, h: +o.h || 270 }; }
+  // set o's position from absolute x/y, an offset (dx, dy) or "next to" another worker or card; a group frame drags its workers with it
+  place(o, a, dw, dh) {
+    const num = (v) => (Number.isFinite(+v) && v !== null && v !== '' ? +v : null), gap = num(a.gap) != null ? num(a.gap) : 60, r0 = this.rect(o);
+    let x = r0.x, y = r0.y;
+    const ref = [['rightOf'], ['leftOf'], ['below'], ['above']].map(([k]) => [k, a[k]]).find(([, v]) => v);
+    if (ref) {
+      const t = this.worker(ref[1]) ? this.worker(ref[1]).m : this.card(ref[1]); if (!t) throw new Error(ref[1] + ' not found');
+      const r = this.rect(t);
+      if (ref[0] === 'rightOf') { x = r.x + r.w + gap; y = num(a.y) != null ? num(a.y) : r.y; }
+      else if (ref[0] === 'leftOf') { x = r.x - r0.w - gap; y = num(a.y) != null ? num(a.y) : r.y; }
+      else if (ref[0] === 'below') { y = r.y + r.h + gap; x = num(a.x) != null ? num(a.x) : r.x; }
+      else { y = r.y - r0.h - gap; x = num(a.x) != null ? num(a.x) : r.x; }
+    } else {
+      if (num(a.x) != null) x = num(a.x); if (num(a.y) != null) y = num(a.y);
+      if (num(a.dx) != null) x += num(a.dx); if (num(a.dy) != null) y += num(a.dy);
+    }
+    if (!ref && num(a.x) == null && num(a.y) == null && num(a.dx) == null && num(a.dy) == null && num(a.w) == null && num(a.h) == null) throw new Error('no position given');
+    const move = (m, ddx, ddy) => { m.x = Math.round(m.x + ddx); m.y = Math.round(m.y + ddy); };
+    const ddx = x - r0.x, ddy = y - r0.y;
+    if (o.kind === 'group') { for (const id of this.core.hub.groups()[o.id] || []) { const w = this.core.find(id); if (w) move(w.m, ddx, ddy); } }
+    o.x = Math.round(x); o.y = Math.round(y);
+    if (num(a.w) != null && a.w >= 120) o.w = Math.round(a.w); if (num(a.h) != null && a.h >= 80) o.h = Math.round(a.h);
+    void dw; void dh;
+  }
+  // lay everything on this canvas out without overlaps. A group frame and the workers inside it move as one block.
+  arrange(a) {
+    const c = this.core, gap = Math.max(20, Math.min(300, +a.gap || 60)), layout = ['tidy', 'grid', 'row', 'column'].includes(a.layout) ? a.layout : 'tidy', what = ['all', 'workers', 'cards'].includes(a.what) ? a.what : 'all';
+    const ws = c.workers.filter((w) => this.onBoard(w)), els = c.elements.filter((e) => this.onBoard(e));
+    const groups = els.filter((e) => e.kind === 'group'), taken = new Set(), units = [];
+    // a group becomes one block (frame + members) so the frame keeps surrounding them
+    for (const g of groups) {
+      const ids = (c.hub.groups()[g.id] || []).filter((id) => !taken.has(id)), mem = ids.map((id) => ws.find((w) => w.m.id === id)).filter(Boolean);
+      mem.forEach((w) => taken.add(w.m.id));
+      units.push({ kind: 'group', name: g.title, g, mem, isWorker: mem.length > 0, r: this.rect(g) });
+    }
+    for (const w of ws) if (!taken.has(w.m.id)) units.push({ kind: 'worker', name: w.m.name, w, isWorker: true, r: this.rect(w.m) });
+    for (const e of els) if (e.kind !== 'group') units.push({ kind: 'card', name: e.title, e, isWorker: false, r: this.rect(e) });
+    const pick = units.filter((u) => what === 'all' || (what === 'workers' ? u.isWorker : !u.isWorker));
+    if (!pick.length) throw new Error('nothing to arrange');
+    const rank = (u) => { const i = [].concat(a.order || []).map((n) => String(n).toLowerCase()).indexOf(String(u.name).toLowerCase()); return i < 0 ? 1e6 : i; };
+    const reading = (p, q) => (Math.abs(p.r.y - q.r.y) > 120 ? p.r.y - q.r.y : p.r.x - q.r.x); // keep the current reading order unless told otherwise
+    const sorter = (p, q) => rank(p) - rank(q) || reading(p, q);
+    const x0 = Math.min(...pick.map((u) => u.r.x)), y0 = Math.min(...pick.map((u) => u.r.y));
+    // lay a list out as a flowing grid starting at (ox, oy); returns the bottom edge
+    const flow = (list, ox, oy, mode) => {
+      if (!list.length) return oy;
+      list.sort(sorter);
+      const cols = mode === 'row' ? list.length : mode === 'column' ? 1 : Math.max(1, Math.ceil(Math.sqrt(list.length * 1.2)));
+      const colW = [], rowH = [];
+      list.forEach((u, i) => { const ci = i % cols, ri = Math.floor(i / cols); colW[ci] = Math.max(colW[ci] || 0, u.r.w); rowH[ri] = Math.max(rowH[ri] || 0, u.r.h); });
+      const cx = [ox]; for (let i = 1; i < colW.length; i++) cx[i] = cx[i - 1] + colW[i - 1] + gap;
+      const ry = [oy]; for (let i = 1; i < rowH.length; i++) ry[i] = ry[i - 1] + rowH[i - 1] + gap;
+      list.forEach((u, i) => this.shift(u, cx[i % cols], ry[Math.floor(i / cols)]));
+      return ry[ry.length - 1] + rowH[rowH.length - 1];
+    };
+    if (layout === 'tidy' && what === 'all') {
+      const bottom = flow(pick.filter((u) => u.isWorker), x0, y0, 'grid');
+      flow(pick.filter((u) => !u.isWorker), x0, bottom + gap * 1.5, 'grid');
+    } else flow(pick, x0, y0, layout === 'tidy' ? 'grid' : layout);
+    c.emit({ type: 'fitView' });
+  }
+  // move a layout unit so its top-left corner lands on (x, y); a group's workers go with the frame
+  shift(u, x, y) {
+    const dx = Math.round(x - u.r.x), dy = Math.round(y - u.r.y), mv = (m) => { m.x = Math.round(m.x + dx); m.y = Math.round(m.y + dy); };
+    if (u.kind === 'worker') mv(u.w.m); else if (u.kind === 'card') mv(u.e); else { mv(u.g); u.mem.forEach((w) => mv(w.m)); }
+  }
+
   // ---------- actions ----------
   onBoard(x) { return (x.boardId || x.m && x.m.boardId || 'main') === this.board; }
   worker(n) { const c = this.core, k = String(n || '').trim().toLowerCase(); return c.workers.filter((w) => this.onBoard(w)).find((w) => w.m.name.toLowerCase() === k || w.m.id === n) || null; }
@@ -197,6 +273,10 @@ class Assistant {
           case 'deleteCard': H({ type: 'elementDelete', id: need(this.card(a.card), a.card).id }); break;
           case 'bindCard': { const e = need(this.card(a.card), a.card); e.workerId = need(this.worker(a.worker), a.worker).m.id; H({ type: 'elementUpsert', element: e }); break; }
           case 'theme': if (['dark', 'light', 'dusk', 'dust'].includes(a.theme)) H({ type: 'settings', value: { theme: a.theme } }); else throw new Error('unknown theme ' + a.theme); break;
+          case 'moveWorker': { const w = need(this.worker(a.worker), a.worker); this.place(w.m, a, 360, 270); break; }
+          case 'moveCard': { const e = need(this.card(a.card), a.card); this.place(e, a, e.w, e.h); H({ type: 'elementUpsert', element: e }); break; }
+          case 'arrange': this.arrange(a); break;
+          case 'fitView': c.emit({ type: 'fitView' }); break;
           default: throw new Error('unknown action ' + a.do);
         }
       } catch (e) { failed.push((a && a.do ? a.do + ': ' : '') + e.message); }

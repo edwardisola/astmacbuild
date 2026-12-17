@@ -4,11 +4,7 @@
 const RELEASES = 'https://github.com/edwardisola/astmacbuild/releases/latest'; // redirects to .../releases/tag/v1.2.3
 const SITE = 'https://www.asterriscode.com';
 
-function newer(v, than) {
-  const a = v.split('.').map(Number), b = than.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
-  return false;
-}
+const { newer } = require('./version');
 // '' when it can't tell
 async function latestMac(fetch = globalThis.fetch) {
   const r = await fetch(RELEASES, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(20000) });
@@ -16,6 +12,6 @@ async function latestMac(fetch = globalThis.fetch) {
   return r.ok && m ? m[1] : '';
 }
 // the installer for this Mac's chip (an Intel build running on Apple silicon moves to the Apple silicon one)
-const dmgUrl = (arch, translated) => SITE + (arch === 'arm64' || translated ? '/download/mac' : '/download/mac-intel');
+const dmgUrl = (arch, translated) => SITE + (arch === 'arm64' || translated ? '/download/mac' : '/download/mac-intel') + '?from=update';
 
 module.exports = { newer, latestMac, dmgUrl };

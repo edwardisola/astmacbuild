@@ -1,6 +1,6 @@
 Asterris for macOS.
 
-Asterris can now bring in notes another AI tool saved for it, as instruction cards (from 0.2.12). You can sign in with Google (from 0.2.13). Antigravity workers have a chat view and voice typing (from 0.2.14).
+BETA 0.2.15-beta.1: early access, not final. Adds a first-run tour, an assistant that can move and arrange the canvas, API keys in Settings and voice typing. Use at your own risk and back up anything important. Beta terms: https://www.asterriscode.com/downloads.html#beta
 
 | Your Mac | Download |
 |---|---|

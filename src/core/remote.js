@@ -10,7 +10,7 @@ const crypto = require('crypto'), fs = require('fs'), path = require('path');
 const { pathToFileURL } = require('url');
 const VERSION = require('../../package.json').version;
 // versions before 0.2.8 send no version at all, so '' counts as older
-const older = (v) => { if (!v) return true; const a = String(v).split('.').map(Number), b = VERSION.split('.').map(Number); for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); return false; };
+const older = (v) => { if (!v) return true; const c = require('../version').cmp(v, VERSION); return c === null ? true : c < 0; };
 
 const PLANS = { plus: 1, advanced: 1, premium: 1, premium_max: 1 }; // plans with remote control (the database enforces it too)
 const WATCH_RETRY = 2500, WATCH_EVERY = 8000, WATCH_TTL = 25000, ALIVE_MS = 4000, STALE_MS = 15000;

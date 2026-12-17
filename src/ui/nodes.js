@@ -633,7 +633,7 @@
     function paintVoice(nd) {
       mic.classList.toggle('on', !!nd.listening); vbar.style.display = nd.voice ? '' : 'none';
       vmsg.textContent = nd.listening ? 'Listening… click the mic to stop.' : 'Stopped. Check the text on screen, then send it.';
-      vbar.title = 'Nothing appearing? Antigravity asks for a new permission the first time: type /logout in its terminal view and sign in again.';
+      vbar.title = nd.voiceAgent === 'claude' ? 'Nothing appearing? Claude Code voice needs a claude.ai sign-in (not an API key) and microphone access. Press Esc in its terminal view to cancel.' : 'Nothing appearing? Antigravity asks for a new permission the first time: type /logout in its terminal view and sign in again.';
       nd.root.classList.toggle('rawview', nd.voice || nd.mode === 'raw' || !!(nd.w && nd.w.noChat));
       if (nd.voice) nd.out.scrollTop = nd.out.scrollHeight; else if (nd.w) renderChat(nd, nd.w);
     }
@@ -998,8 +998,9 @@
           cacheChat(n, w); n.w = w; n.lastChat = n.hist.list; if (!n.vwSet) applyView(n, 'full'); // after that, fillTick picks the level from screen fill
           if (!(n.termHold > Date.now()) && (n.mode === 'raw') !== !!w.termView) setMode(n, w.termView ? 'raw' : 'chat');
           if (n.xt) { var th = termTheme(n), sig = th.background + th.foreground + th.cursor; if (n.thSig !== sig) { n.thSig = sig; n.xt.options.theme = th; } }
-          n.mic.classList.toggle('show', w.agent === 'agy' && !w.remote); // the mic is this computer's: not for a worker running elsewhere
-          if (n.voice && (w.agent !== 'agy' || w.remote || w.state === 'Shell')) n.voiceOff();
+          var canVoice = (w.agent === 'agy' || w.agent === 'claude') && !w.remote; // the mic is this computer's: not for a worker running elsewhere
+          n.mic.classList.toggle('show', canVoice); n.mic.title = w.agent === 'claude' ? 'Voice typing (Claude Code, beta: needs a claude.ai sign-in)' : 'Voice typing (Antigravity)'; n.voiceAgent = w.agent;
+          if (n.voice && (!canVoice || w.state === 'Shell')) n.voiceOff();
           var useRaw = n.mode === 'raw' || n.voice || w.noChat || w.state === 'NoSource' || w.state === 'Remote' || w.state === 'Cloning' || (!(w.chat && w.chat.length) && String(w.state).toLowerCase() === 'starting'); n.root.classList.toggle('rawview', useRaw);
           if (!useRaw) renderChat(n, w); renderDialog(n, w);
           n.ta.placeholder = !w.remote || w.remote.live ? 'Message ' + w.name + '…' : 'Can’t send yet: not connected to ' + w.remote.host; n.root.classList.toggle('on', w.id === s.selected);

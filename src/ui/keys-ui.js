@@ -30,15 +30,14 @@ function open(focus) {
   back.addEventListener('mousedown', function (e) { if (e.target === back) close(); });
 }
 function close() { if (back) back.remove(); back = null; }
-window.AsterisKeys = { open: open, close: close };
-
-// key button in the left rail, above settings
-(function addRail() {
-  var rail = document.getElementById('rail'); if (!rail) { setTimeout(addRail, 300); return; }
-  if (rail.querySelector('.ky-rb')) return;
-  var b = mk('div', 'rb ky-rb'); b.dataset.tip = 'API keys';
-  b.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>';
-  b.onclick = function () { open(); };
-  var settings = rail.querySelector('.rb[data-k=settings]'); if (settings && settings.parentNode) settings.parentNode.insertBefore(b, settings); else rail.appendChild(b);
-})();
+// settings card (the key button used to live in the left rail; it now lives in Settings)
+function settingsCard(root) {
+  var card = mk('section', 'st-card'); card.appendChild(mk('h3', null, 'API keys'));
+  var row = mk('div', 'st-row'), l = mk('div', 'st-l'), n = 0, K = info();
+  Object.keys(K.providers).forEach(function (p) { if (K.providers[p].saved) n++; });
+  l.append(mk('b', null, 'Provider keys'), mk('span', 'dim', 'For workers that use an API instead of a subscription. Stored encrypted on this computer only, never uploaded.' + (n ? ' ' + n + ' saved.' : '')));
+  var b = mk('button', 'su-btn', 'Manage keys'); b.type = 'button'; b.onclick = function () { open(); };
+  row.append(l, b); card.appendChild(row); root.appendChild(card);
+}
+window.AsterisKeys = { open: open, close: close, settingsCard: settingsCard };
 })();

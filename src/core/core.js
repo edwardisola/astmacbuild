@@ -49,7 +49,7 @@ const unsafeFolder = (p) => inside(ROOT, p);
 // a path as Claude Code permission rules want it: //c/Users/x on Windows, //Users/x on macOS
 const rulePath = (p) => '/' + path.resolve(p).replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
 const DEF_SETTINGS = { claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : D.userShell(),
-  defaultFolder: os.homedir(), defaultCols: 110, defaultRows: 34, sendIntroPrompt: true, autoReprompt: true, autoTrustFolders: true, restoreLastCanvas: true, autoStartWorker: true, theme: 'dark',
+  defaultFolder: os.homedir(), defaultCols: 110, defaultRows: 34, sendIntroPrompt: true, autoReprompt: true, autoTrustFolders: true, restoreLastCanvas: true, autoStartWorker: true, theme: 'dark', showHelp: true, tourDone: false, lowEffortMessages: true,
   autoSelfReview: false, selfReviewEveryTurns: 6, maxAutoPromptsPerHour: 30,
   enabledAgents: null, agentsSetupDone: false,
   // canvas view (read by the UI) and worker behaviour; all editable in Settings
@@ -103,6 +103,7 @@ class Worker {
   }
   // opts.safe: plain arguments (the CLI rejected newer flags); opts.fresh: new conversation (nothing to resume); opts.retry: automatic retry
   start(opts) {
+    this.sysLow = null; this.effortBusy = false; // a fresh session is at its own effort again
     opts = opts || {}; this.stop(); if (!opts.retry) this.retried = false;
     // another computer runs this canvas (or it's still being checked): never start its agent here too
     if (this.core.handoff && !this.core.handoff.mayRun(this.m.boardId)) { this.park(this.core.handoff.remoteText(this.m.boardId)); return; }
@@ -238,11 +239,66 @@ class Worker {
         this.queue.unshift({ kind: 'intro', text: '[Asterris \u00b7 ' + done + '] ' + (this.m.introEver ? 'Your canvas setup changed. Updated instructions:\n' : '') + text }); this.m.introEver = true; this.core.save();
       }
     }
-    if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500 && !(this.voiceUntil > now)) {
+    // Asterris's own housekeeping messages run at low effort (session only, see lowEffort); real work and the user's messages never do
+    this.effortTick(now);
+    if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500 && !(this.voiceUntil > now) && !this.effortBusy && !(this.sysLow && !this.isSystem(this.queue[0]))) {
+      if (this.wantLow(this.queue[0])) { this.lowEffort('low'); return; }
       const q = this.queue.shift(); this.sendPrompt(q.text); this.core.hub.onSent(this, q); this.state = 'Busy';
       if ((q.kind === 'intro' || q.intro) && this.core.settings.autoIntro !== false) { this.introducing = now; if (q.kind === 'intro') this.introUntil = now + 120000; } // introductions run by themselves (UI shows an overlay)
     }
     this.introTick(now, t);
+  }
+  // ---- low effort for Asterris's own messages (Claude Code only) ----
+  // Setup / introduction messages, hellos between workers just introduced and Asterris notices are bookkeeping: answering them at
+  // a high effort wastes time and money. Claude Code can change effort for this session only through the /effort slider
+  // ("s to use this session only"); typing "/effort low" instead would overwrite the user's saved default for every Claude session.
+  isSystem(q) { return !!q && (q.kind === 'intro' || q.kind === 'note' || (q.kind === 'msg' && q.intro)); }
+  wantLow(q) {
+    return this.core.settings.lowEffortMessages !== false && (this.m.agent || 'claude') === 'claude' && this.isSystem(q) && !this.sysLow
+      && this.m.effort !== 'low' && Date.now() - (this.lowFailed || 0) > 120000;
+  }
+  // back to the level it was on once the housekeeping turn is over (and the user isn't typing)
+  effortTick(now) {
+    if (!this.sysLow || this.effortBusy || now < (this.effortWait || 0) || this.state !== 'Idle' || this.isSystem(this.queue[0])) return;
+    if (now - (this.lastUser || 0) < 3000 || now - this.lastOutput < 1500) return;
+    this.lowEffort(this.sysLow.orig);
+  }
+  // 'low' remembers the current level and lowers it; any other level restores it
+  async lowEffort(to) {
+    const p = this.pty; if (!p || this.effortBusy) return; this.effortBusy = true;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms)), open = () => /to use this session only/.test(this.screenText());
+    const LV = ['low', 'medium', 'high', 'xhigh', 'max'];
+    // where the slider is now: the label the marker sits over
+    const read = () => {
+      const ls = this.screenText().split('\n'), mi = ls.findIndex((l) => l.includes('\u25b2')), li = ls.findIndex((l) => /\blow\b/.test(l) && /\bmedium\b/.test(l));
+      if (mi < 0 || li < 0) return null;
+      const col = ls[mi].indexOf('\u25b2'), labels = []; let m; const re = /\b(low|medium|high|xhigh|max)\b/g;
+      while ((m = re.exec(ls[li]))) labels.push({ name: m[1], c: m.index + m[1].length / 2 });
+      if (!labels.length) return null;
+      const cur = labels.reduce((b, x) => (Math.abs(x.c - col) < Math.abs(b.c - col) ? x : b));
+      return { labels: labels.map((x) => x.name), cur: cur.name };
+    };
+    let ok = false;
+    try {
+      p.write('/effort'); await wait(500); p.write('\r');
+      for (let i = 0; i < 25 && !open(); i++) await wait(200);
+      if (this.pty === p && open()) {
+        const st = read(), want = to === 'low' ? 'low' : to;
+        if (st && st.labels.includes(want)) {
+          const d = st.labels.indexOf(want) - st.labels.indexOf(st.cur);
+          for (let i = 0; i < Math.abs(d); i++) { p.write(d < 0 ? '\x1b[D' : '\x1b[C'); await wait(90); }
+          p.write('s');
+          for (let i = 0; i < 20 && open(); i++) await wait(150);
+          ok = !open();
+          if (ok) { if (to === 'low') { if (st.cur !== 'low') this.sysLow = { orig: st.cur }; } else this.sysLow = null; this.core.addLog(`${this.m.name}: effort ${st.cur} \u2192 ${want} (session only)`); }
+        }
+        if (!ok && open()) p.write('\x1b'); // not sure of the slider: leave it as it was
+      } else if (this.pty === p) p.write('\x1b');
+    } catch { /* fall through to "failed" */ }
+    if (ok) this.restoreTries = 0;
+    else if (to === 'low') this.lowFailed = Date.now(); // couldn't lower it (older Claude Code?): send as before, don't try again for a while
+    else if (++this.restoreTries >= 3) { this.sysLow = null; this.restoreTries = 0; this.core.toast(`${this.m.name} stayed on low effort and couldn't be put back. Restart it, or set its effort from its menu.`); }
+    this.effortBusy = false; this.lastOutput = Date.now(); this.effortWait = ok ? 0 : Date.now() + 8000; // after a failed try, wait before the next
   }
   // While a worker handles its setup message (or a hello from a worker introduced at the same time) it runs on its own:
   // the UI hides the choice menu, and any permission request in that turn is declined (Esc), never approved.
@@ -727,10 +783,14 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
       case 'closeWorker': { const w = W(); if (w) { w.stop(); this.workers = this.workers.filter((x) => x !== w); this.links = this.links.filter((l) => l.from !== r.id && l.to !== r.id); } break; } // folder nodes keep the id so undo restores the access
       case 'rename': if (W() && String(r.name || '').trim()) W().m.name = r.name.trim(); break;
       case 'input': W()?.input(r.data); break;
-      case 'voice': { // voice typing in agy: F5 starts and stops its recording; hold queued messages back meanwhile, so none lands mid-sentence
-        const w = W(); if (!w || w.m.agent !== 'agy') break;
+      case 'voice': { // voice typing in the CLI itself (agents.js `voice`): it records and writes into its own prompt; hold queued messages back meanwhile, so none lands mid-sentence
+        const w = W(), vc = w && AGENTS[w.m.agent] && AGENTS[w.m.agent].voice; if (!vc) break;
         w.voiceUntil = r.hold ? Date.now() + 5 * 60000 : 0;
-        if (r.toggle) w.input('\x1b[15~');
+        if (r.toggle) {
+          const p0 = w.pty; let wait = 0;
+          if (vc.setup && w.voiceSetupFor !== p0) { w.voiceSetupFor = p0; w.input(vc.setup); wait = 1200; } // e.g. Claude Code's /voice tap, once per run
+          if (wait) setTimeout(() => { if (w.pty === p0) w.input(vc.toggle); }, wait); else w.input(vc.toggle);
+        }
         if (r.send) { const p = w.pty; w.lastUser = Date.now() + 1200; setTimeout(() => { if (w.pty === p) w.input('\r'); }, r.toggle ? 1200 : 0); } // let it finish writing
         break;
       }

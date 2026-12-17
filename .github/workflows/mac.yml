@@ -61,5 +61,6 @@ jobs:
           if gh release view "v$V" >/dev/null 2>&1; then
             gh release upload "v$V" out/*.dmg --clobber
           else
-            gh release create "v$V" out/*.dmg --target "$GITHUB_SHA" --latest --title "Asterris $V for macOS" --notes-file .github/release-notes.md
+            FLAG=--latest; case "$V" in *-*) FLAG="--prerelease --latest=false";; esac
+            gh release create "v$V" out/*.dmg --target "$GITHUB_SHA" $FLAG --title "Asterris $V for macOS" --notes-file .github/release-notes.md
           fi

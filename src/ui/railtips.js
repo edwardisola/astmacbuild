@@ -77,6 +77,7 @@ var pop = null, cur = null, timer = 0, lastHide = 0, shownKey = null;
 function keyOf(b) { return b.dataset.k || (b.classList.contains('ky-rb') ? 'keys' : b.classList.contains('ag-me') ? 'account' : null); }
 function hide() { if (pop) { pop.classList.remove('on'); var p = pop; setTimeout(function () { if (p !== pop || !p.classList.contains('on')) p.style.visibility = 'hidden'; }, 250); } if (shownKey) lastHide = Date.now(); shownKey = null; }
 function show(b) {
+  var cs = window.AsterisState && AsterisState.settings; if ((cs && cs.showHelp === false) || (window.AsterisTour && AsterisTour.active())) return;
   var k = keyOf(b), i = k && INFO[k]; if (!i || !SCENES[i[2]]) return;
   if (!pop) { pop = document.createElement('div'); pop.className = 'rt-pop'; document.body.appendChild(pop); }
   pop.innerHTML = '<div class="rt-art">' + SCENES[i[2]] + '</div><div class="rt-t"></div><div class="rt-d"></div>';
