@@ -4,7 +4,7 @@
 // Agent-written card contents (figures, charts) are kept as they are now, so undo never throws away an agent's output.
 
 const LABELS = {
-  newWorker: 'New worker', closeWorker: 'Close worker', rename: 'Rename', moveWorker: 'Move', setColor: 'Colour', setView: 'View',
+  newWorker: 'New worker', closeWorker: 'Close worker', rename: 'Rename', moveWorker: 'Move', setColor: 'Colour', setStyle: 'Look', setView: 'View',
   link: 'Link', unlink: 'Unlink', elementUpsert: 'Edit card', elementDelete: 'Delete card', targetToggle: 'Connect card',
   importLayout: 'Load cloud canvas', importNotes: 'Add notes', boardCreate: 'New canvas', boardRename: 'Rename canvas', boardDelete: 'Delete canvas', boardClose: 'Close canvas tab', folderMode: 'Folder access', folderPath: 'Folder', moveToBoard: 'Move to canvas',
 };
@@ -19,13 +19,22 @@ class History {
   }
   // called before core.handle applies a user message
   before(r) {
-    if (this.restoring || !LABELS[r.type]) return;
+    if (this.restoring || this.grouped || !LABELS[r.type]) return;
     // typing in a note / dragging repeatedly sends many edits for one card: keep one undo step per burst
     const key = r.type + ':' + (r.id || (r.element && r.element.id) || ''), now = Date.now();
     if (this.last && now - this.last.t < 300) { this.last.t = now; return; } // one gesture (e.g. dragging a group moves several things) = one step
     if (this.last && this.last.key === key && now - this.last.t < 1500 && (r.type === 'elementUpsert' || r.type === 'moveWorker')) { this.last.t = now; return; }
     this.undoStack.push({ label: LABELS[r.type], state: this.snap() }); if (this.undoStack.length > MAX) this.undoStack.shift();
     this.redoStack = []; this.last = { key, t: now };
+  }
+  // Everything fn changes becomes ONE undo step (an assistant request can move many things). Nothing changed = no step.
+  group(label, fn) {
+    const shape = (s) => JSON.stringify([s.elements, s.links, s.boards, s.workers.map((m) => ['id', 'name', 'x', 'y', 'w', 'h', 'boardId', 'colorIndex', 'view', 'style'].map((k) => m[k]))]);
+    const state = this.snap(); this.grouped = true;
+    try { fn(); } finally { this.grouped = false; }
+    if (shape(this.snap()) === shape(state)) return false;
+    this.undoStack.push({ label, state }); if (this.undoStack.length > MAX) this.undoStack.shift();
+    this.redoStack = []; this.last = null; return true;
   }
   undo() { return this.step(this.undoStack, this.redoStack, 'Undid'); }
   redo() { return this.step(this.redoStack, this.undoStack, 'Redid'); }
@@ -49,6 +58,7 @@ class History {
         const w = c.find(m.id);
         if (!w) { c.reviveWorker(m); continue; }
         for (const k of ['name', 'x', 'y', 'w', 'h', 'boardId', 'colorIndex', 'view', 'auth', 'repo']) if (m[k] !== undefined) w.m[k] = m[k];
+        if (m.style) w.m.style = clone(m.style); else delete w.m.style; // no style then means none now
       }
       c.workers.sort((a, b) => s.workers.findIndex((m) => m.id === a.m.id) - s.workers.findIndex((m) => m.id === b.m.id));
     } finally { this.restoring = false; }

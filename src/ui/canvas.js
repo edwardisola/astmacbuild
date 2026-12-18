@@ -1,7 +1,7 @@
 (function(){
 'use strict';
 var PAL=['var(--accent)','var(--ok)','var(--warn)','var(--bad)','#60a5fa','#c084fc','#2dd4bf','#f472b6'];
-var ICON={instruct:'✦',chart:'▓',figure:'▣',browser:'◎',note:'✎',file:'▤',data:'▦',group:'⬚',activity:'◷',github:'⎇',diff:'±',folder:'🗀'};
+var ICON={instruct:'✦',chart:'▓',figure:'▣',browser:'◎',note:'✎',file:'▤',data:'▦',group:'⬚',activity:'◷',github:'⎇',diff:'±',folder:'🗀',notify:'🔔'};
 var NS='http://www.w3.org/2000/svg';
 var cards={};        // id -> {root,body,head,title,bind,sig,bodySig,el}
 var local={};        // id -> element (latest known)
@@ -37,11 +37,20 @@ function build(){
     ps={x:e.clientX,y:e.clientY,px:pan.x,py:pan.y};view.classList.add('panning');selId=null;markSel();e.preventDefault();});
   window.addEventListener('mousemove',function(e){if(!ps)return;pan.x=ps.px+e.clientX-ps.x;pan.y=ps.py+e.clientY-ps.y;applyPan();});
   window.addEventListener('mouseup',function(){if(ps){ps=null;view.classList.remove('panning');}});
+  // The wheel zooms the canvas wherever the cursor is, over a worker or card too (capture, so nothing inside takes it first).
   view.addEventListener('wheel',function(e){
-    if(e.target.closest&&e.target.closest('textarea,select,.cv-note,.cv-fig,.nd-out,.nd-chat,.nd-dlg,.cv-file,.cv-data,.nd-term,.sh-pop'))return;
-    if(scrollsInside(e.target))return; // the wheel scrolls whatever scrollable box is under the cursor (message box, panels, lists...)
-    var vr=view.getBoundingClientRect(),cx=e.clientX-vr.left,cy=e.clientY-vr.top,z2=Math.min(3,Math.max(0.15,zoom*Math.exp(-e.deltaY*0.0015)));
-    var wx=(cx-pan.x)/zoom,wy=(cy-pan.y)/zoom;zoom=z2;pan.x=cx-wx*zoom;pan.y=cy-wy*zoom;applyPan();e.preventDefault();},{passive:false});
+    e.preventDefault();e.stopPropagation();
+    if(window.AsterisFullscreen&&AsterisFullscreen.isOpen())return;
+    var vr=view.getBoundingClientRect(),cx=e.clientX-vr.left,cy=e.clientY-vr.top,mz=maxZoom();
+    // the canvas stops zooming at the full-screen level; zooming in past that opens what's nearest the cursor
+    if(e.deltaY<0&&zoom>=mz-0.0005&&window.AsterisFullscreen){var id=nearestItem(e.target,(cx-pan.x)/zoom,(cy-pan.y)/zoom);if(id)AsterisFullscreen.open(id);return;}
+    var z2=Math.min(mz,Math.max(0.15,zoom*Math.exp(-e.deltaY*0.0015)));
+    var wx=(cx-pan.x)/zoom,wy=(cy-pan.y)/zoom;zoom=z2;pan.x=cx-wx*zoom;pan.y=cy-wy*zoom;applyPan();},{passive:false,capture:true});
+  // a web page in a browser card swallows the wheel, so it only takes the mouse once you've clicked into that card
+  view.addEventListener('mousedown',function(e){
+    var card=e.target.closest&&e.target.closest('.cv-card');
+    [].forEach.call(view.querySelectorAll('.cv-card.live'),function(n){if(n!==card)n.classList.remove('live');});
+    if(card)card.classList.add('live');},true);
   if(window.ResizeObserver)new ResizeObserver(function(){viewW=view.clientWidth;viewH=view.clientHeight;cull();queueBounds();}).observe(view);
   window.addEventListener('resize',queueBounds);
   setInterval(function(){queueBounds(false);settle();},400); // catches tab visibility flips, and blocks that appeared or moved
@@ -98,6 +107,27 @@ function cull(){
 }
 function settle(){paintLod();cull();}
 window.AsterisSettle=settle;
+// the most the canvas zooms in; zooming further opens what's nearest the cursor full screen (Settings: fullScreenZoomPct). Never
+// below the zoom where workers switch from colour blocks to text (colourBlockZoomPct)
+function maxZoom(){var VS=(window.AsterisState&&AsterisState.settings)||{};return Math.max(0.2,(+VS.fullScreenZoomPct||150)/100,(+VS.colourBlockZoomPct||42)/100);}
+// the worker whose middle is closest to the middle of the view ('' when there are none)
+function centreWorker(){
+  if(!world||!view)return '';var cx=(view.clientWidth/2-pan.x)/zoom,cy=(view.clientHeight/2-pan.y)/zoom,best='',bd=1e18;
+  [].forEach.call(world.querySelectorAll('.nd'),function(n){
+    var w=parseFloat(n.style.width),h=parseFloat(n.style.height);if(!(w>0&&h>0)||!n.dataset.id)return;
+    var dx=(parseFloat(n.style.left)||0)+w/2-cx,dy=(parseFloat(n.style.top)||0)+h/2-cy,d=dx*dx+dy*dy;if(d<bd){bd=d;best=n.dataset.id;}});
+  return best;
+}
+// the worker or card under the cursor, else the nearest one to it (world coordinates). Group frames don't count.
+function nearestItem(target,wx,wy){
+  var on=target&&target.closest&&target.closest('.nd,.cv-card:not(.k-group)');if(on&&on.dataset.id)return on.dataset.id;
+  var best='',bd=1e18;
+  [].forEach.call(world.querySelectorAll('.nd,.cv-card:not(.k-group)'),function(n){
+    var l=parseFloat(n.style.left)||0,t=parseFloat(n.style.top)||0,w=parseFloat(n.style.width),h=parseFloat(n.style.height);if(!(w>0&&h>0)||!n.dataset.id)return;
+    var dx=Math.max(l-wx,0,wx-l-w),dy=Math.max(t-wy,0,wy-t-h),d=dx*dx+dy*dy;if(d<bd){bd=d;best=n.dataset.id;}});
+  return best;
+}
+window.AsterisCentreWorker=centreWorker;window.AsterisMaxZoom=maxZoom;
 function applyPan(){saveView();
   // zoomed out past legibility (~0.39 and below; back above 0.42): workers become solid colour blocks
   var VS=(window.AsterisState&&AsterisState.settings)||{},lz=(+VS.colourBlockZoomPct||42)/100,pz=(+VS.puckZoomPct||20)/100;
@@ -114,7 +144,7 @@ function applyPan(){saveView();
 }
 function markSel(){for(var id in cards)cards[id].root.classList.toggle('sel',id===selId);}
 
-var DIMS={code:[600,440,'Untitled'],instruct:[360,300,'Instructions'],chart:[420,280,'Chart'],figure:[360,260,'Figure'],browser:[520,360,'Browser'],note:[260,200,'Note'],data:[480,300,'Data'],group:[820,560,'Group'],activity:[380,460,'Activity'],github:[420,500,'GitHub'],diff:[860,560,'Diff'],folder:[340,180,'Folder']};
+var DIMS={code:[600,440,'Untitled'],instruct:[360,300,'Instructions'],chart:[420,280,'Chart'],figure:[360,260,'Figure'],browser:[520,360,'Browser'],note:[260,200,'Note'],data:[480,300,'Data'],group:[820,560,'Group'],activity:[380,460,'Activity'],github:[420,500,'GitHub'],diff:[860,560,'Diff'],folder:[340,180,'Folder'],notify:[380,460,'Notifications']};
 var placing=null;
 function cancelPlace(){if(!placing)return;placing.ghost.remove();window.removeEventListener('mousemove',placing.mv,true);window.removeEventListener('mousedown',placing.md,true);window.removeEventListener('keydown',placing.kd,true);view&&view.classList.remove('placing');placing=null;}
 /* Click "+ Kind", then click on the canvas to drop it there (Esc cancels). Nothing appears until the second click. */
@@ -144,6 +174,7 @@ function create(kind,x,y){
   if(kind==='activity'||kind==='github'||kind==='diff')el.config={targets:[]};
   if(kind==='folder'){el.config={path:'',targets:[],modes:{}};setTimeout(function(){if(window.AsterisFolder)AsterisFolder.open(function(p){if(p)post_({type:'folderPath',id:el.id,path:p});},{folderOnly:true});},60);}
   if(kind==='instruct')el.config={targets:[],text:'',file:'',params:{}}; // user context + settings for connected workers (ui/instruct.js)
+  if(kind==='notify')el.config={targets:[]};
   if(kind==='data')el.data={headers:['A','B','C'],rows:[['','',''],['','',''],['','','']]};
   upsert(el);syncCards([el],true);
 }
@@ -521,7 +552,7 @@ function sendBounds(){
 }
 
 window.AsterisZoom=function(){return zoom;};
-window.AsterisView={get:function(){return {x:pan.x,y:pan.y,z:zoom};},set:function(x,y,z){pan.x=x;pan.y=y;zoom=z;if(world)applyPan();}};
+window.AsterisView={get:function(){return {x:pan.x,y:pan.y,z:zoom};},set:function(x,y,z,free){var m=maxZoom();if(!free&&z>m){if(view){var hw=view.clientWidth/2,hh=view.clientHeight/2;x=hw-(hw-x)/z*m;y=hh-(hh-y)/z*m;}z=m;}pan.x=x;pan.y=y;zoom=z;if(world)applyPan();}};
 window.AsterisToWorld=function(cx,cy){var r=view.getBoundingClientRect();return {x:(cx-r.left-pan.x)/zoom,y:(cy-r.top-pan.y)/zoom};};
 window.AsterisAdd=addElement;
 window.AsterisCanvas={render:function(state){

@@ -1,0 +1,17 @@
+/* Notifications card (notify.js) */
+.nf{display:flex;flex-direction:column;gap:6px;height:100%;padding:8px;box-sizing:border-box;min-height:0}
+.nf-who{flex:none;font-size:11px;color:var(--dim)}
+.nf-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px;user-select:text}
+.nf-msg{flex:none;font-size:12px;line-height:1.45;padding:6px 8px;border:1px solid var(--line);border-radius:3px;white-space:pre-wrap;word-break:break-word}
+.nf-msg b{display:block;font-size:11px;color:var(--dim)}
+.nf-user{align-self:flex-end;border-color:var(--accent)}
+.nf-system{color:var(--dim);border:0;font-size:11px;padding:0}
+.nf-row{flex:none;display:flex;gap:6px;align-items:flex-end}
+.nf-to{max-width:110px}
+.nf-reply{flex:1;min-width:0;height:30px;resize:none;font-size:12px}
+.nf-send{flex:none;height:30px}
+/* the same messages in the assistant's history, and the reply being written */
+.ch-msg.notify{align-self:flex-start;border:1px solid var(--accent)}.ch-msg.notify b{display:block;font-size:11px;color:var(--dim)}
+.ch-msg.notify .ch-re{display:block;margin-top:6px;background:transparent;border:1px solid var(--line);border-radius:6px;color:var(--text);font-size:12px;padding:3px 12px;cursor:pointer}
+.ch-replying{display:flex;align-items:center;gap:8px;padding:8px 12px 0;font-size:12px;color:var(--accent)}
+.ch-replying button{background:none;border:0;color:var(--dim);cursor:pointer;font-size:15px;line-height:1}

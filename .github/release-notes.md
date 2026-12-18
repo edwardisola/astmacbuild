@@ -1,6 +1,11 @@
 Asterris for macOS.
 
-BETA 0.2.15-beta.1: early access, not final. Adds a first-run tour, an assistant that can move and arrange the canvas, API keys in Settings and voice typing. Use at your own risk and back up anything important. Beta terms: https://www.asterriscode.com/downloads.html#beta
+New since 0.2.14:
+- A first-run tour, API keys in Settings, voice typing for Claude Code, and pasting photos and documents into the assistant.
+- The assistant can move, colour and lay out your canvas, shows what it has picked up as you type, and can send a message straight to a worker.
+- Full-screen workers and cards: zoom in far enough and what is under the cursor opens.
+- A Notifications card for desktop notifications you can reply to.
+- Fixed: `/effort` being typed again and again into a worker already on low.
 
 | Your Mac | Download |
 |---|---|

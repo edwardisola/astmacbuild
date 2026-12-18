@@ -92,7 +92,7 @@ function capture(c) {
   var vw = document.querySelector('.cv-view'); if (!vw || !window.AsterisView) { toast('Could not capture this figure'); return; }
   var V = AsterisView.get(), L = parseFloat(c.root.style.left) || 0, T = parseFloat(c.root.style.top) || 0, W = c.root.offsetWidth, H = c.root.offsetHeight;
   var vr = vw.getBoundingClientRect(), z = Math.max(0.3, Math.min(2, (vr.width - 40) / W, (vr.height - 40) / H));
-  AsterisView.set(vr.width / 2 - (L + W / 2) * z, vr.height / 2 - (T + H / 2) * z, z); // bring it fully into view, as large as fits
+  AsterisView.set(vr.width / 2 - (L + W / 2) * z, vr.height / 2 - (T + H / 2) * z, z, true); // bring it fully into view, as large as fits
   setTimeout(function () {
     var q = c.body.getBoundingClientRect();
     post({ type: 'captureExport', name: baseName(c.figEl) + '.png', x: Math.round(q.left), y: Math.round(q.top), w: Math.round(q.width), h: Math.round(q.height) });

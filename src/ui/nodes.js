@@ -31,7 +31,7 @@
         var t = document.elementFromPoint(e.clientX, e.clientY), n = t && t.closest && t.closest('.nd'), cd = t && t.closest && t.closest('.cv-card');
         var from = conn.id, kind = conn.kind; conn = null;
         var kOf = function (id) { var x = lastS && (lastS.elements || []).filter(function (q) { return q.id === id; })[0]; return x ? x.kind : ''; };
-        var multi = function (id) { var k = kOf(id); return k === 'activity' || k === 'github' || k === 'diff' || k === 'folder' || k === 'instruct'; };
+        var multi = function (id) { var k = kOf(id); return k === 'activity' || k === 'github' || k === 'diff' || k === 'folder' || k === 'instruct' || k === 'notify'; };
         // GitHub / code-changes (diff) cards connect to folder nodes only
         var folderOnly = function (id) { var k = kOf(id); return k === 'github' || k === 'diff' || k === 'code'; };
         var foTip = function (id) { if (window.AsterisToast) AsterisToast((kOf(id) === 'github' ? 'GitHub cards' : kOf(id) === 'code' ? 'Code windows' : 'Code changes cards') + ' connect to folder nodes only'); };
@@ -169,6 +169,8 @@
     });
     m.appendChild(row);
     function item(label, fn) { var b = mk('div', 'nd-mi', label); b.onclick = function () { closeMenu(); fn(); }; m.appendChild(b); }
+    var at = { x: e.clientX, y: e.clientY };
+    item('\u25d0 Colours and look\u2026', function () { if (window.AsterisLook) AsterisLook.open(keys.map(function (k) { return { kind: k[0], id: k.slice(2) }; }), at.x, at.y); });
     if (ws.length > 1) {
       item('⇄ Link these workers', function () { for (var i = 0; i < ws.length; i++) for (var j = i + 1; j < ws.length; j++) post_({ type: 'link', from: ws[i], to: ws[j] }); });
     }
@@ -353,7 +355,7 @@
     return out;
   }
   // agent dropdown (installed agents from the machine scan) + that agent's models; effort/ultracode only for Claude Code
-  var AG_FALLBACK = [{ id: 'claude', label: 'Claude Code', installed: true, models: [['', 'default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']], efforts: true }];
+  var AG_FALLBACK = [{ id: 'claude', label: 'Claude Code', installed: true, models: [['', 'default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']], efforts: true, effortValues: ['low', 'medium', 'high', 'xhigh', 'max'] }];
   function fillAgent(n, w, scan) {
     var all = (scan && scan.agents) || AG_FALLBACK, cur = w.agent || 'claude', a = all.filter(function (x) { return x.id === cur; })[0] || AG_FALLBACK[0];
     var en = window.AsterisState && AsterisState.settings && AsterisState.settings.enabledAgents; // agents picked in setup (Settings > Agents)
@@ -364,7 +366,10 @@
     n.agt.textContent = ''; list.forEach(function (x) { var op = mk('option', null, x.label + (x.installed ? '' : ' (not installed)')); op.value = x.id; op.disabled = !x.installed && x.id !== cur; n.agt.appendChild(op); });
     n.agt.value = cur; n.mdl.textContent = '';
     (a.models || []).forEach(function (o) { var op = mk('option', null, o[0] ? o[1] : 'model'); op.value = o[0]; n.mdl.appendChild(op); });
-    n.effRow.style.display = n.ultRow.style.display = a.efforts ? '' : 'none';
+    n.eff.textContent = ''; [''].concat(a.effortValues || []).forEach(function (v) { var op = mk('option', null, v || 'effort'); op.value = v; n.eff.appendChild(op); });
+    n.eff.value = w.effort || '';
+    n.effRow.style.display = a.efforts ? '' : 'none';
+    n.ultRow.style.display = a.id === 'claude' ? '' : 'none';
     n.autRow.style.display = a.autoMode || a.id === 'claude' ? '' : 'none';
     n.au.textContent = ''; (a.auths || [['subscription', 'Subscription', '']]).forEach(function (o) {
       var missing = o[2] && !(keys[o[2]] && keys[o[2]].saved), op = mk('option', null, o[1] + (missing ? ' (add key…)' : ''));
@@ -440,6 +445,21 @@
     if (c !== nd.xt.cols || r !== nd.xt.rows) nd.xt.resize(c, r);
     if (c !== nd.sentC || r !== nd.sentR) { nd.sentC = c; nd.sentR = r; post_({ type: 'termResize', id: nd.id, cols: c, rows: r }); }
   }
+  // xterm works out which character the mouse is on from the terminal's unscaled size, so on a zoomed canvas it picks the wrong
+  // one. Put the pointer back into the terminal's own scale before it reads it, from the press until the button is let go.
+  var termDrag = null;
+  ['mousedown', 'mousemove', 'mouseup'].forEach(function (type) {
+    window.addEventListener(type, function (e) {
+      if (type === 'mousemove' && !(e.buttons & 1)) termDrag = null;
+      var box = e.target.closest && e.target.closest('.nd-term'), s = (type !== 'mousedown' && termDrag) || (box && box.querySelector('.xterm-screen'));
+      if (type === 'mousedown') termDrag = e.button === 0 ? s : null;
+      if (type === 'mouseup') termDrag = null;
+      if (!s || !s.offsetWidth || e.ctrlKey || e.metaKey) return; // Ctrl drags pan the canvas and need the real position
+      var r = s.getBoundingClientRect(), f = r.width / s.offsetWidth; if (Math.abs(f - 1) < 0.01) return;
+      Object.defineProperty(e, 'clientX', { configurable: true, value: r.left + (e.clientX - r.left) / f });
+      Object.defineProperty(e, 'clientY', { configurable: true, value: r.top + (e.clientY - r.top) / f });
+    }, true);
+  });
   function termOpen(nd) {
     if (nd.xt || !window.Terminal || !window.FitAddon) return; // xterm missing: the plain-text raw view is the fallback
     var box = mk('div', 'nd-term'), id = nd.id; nd.root.insertBefore(box, nd.dlg); nd.box = box;
@@ -597,6 +617,7 @@
     var set = mk('div', 'nd-set'); set.style.display = 'none';
     function row(label, ctl) { var r = mk('div', 'nd-set-row'); r.append(mk('span', 'nd-set-lbl', label), ctl); set.appendChild(r); return r; }
     row('Agent', agt); row('Model', mdl); var effRow = row('Effort', eff); row('Sign-in', au); var ultRow = row('Ultracode', ult); var autRow = row('Auto mode', aut);
+    var lk = mk('button', 'nd-ult', 'colours\u2026'); lk.onclick = function (e) { closeSet(); if (window.AsterisLook) AsterisLook.open([{ kind: 'w', id: id }], e.clientX - 260, e.clientY); }; row('Look', lk);
     set.onmousedown = function (e) { e.stopPropagation(); };
     function closeSet(e) { if (e && (set.contains(e.target) || more.contains(e.target))) return; set.style.display = 'none'; more.classList.remove('on'); document.removeEventListener('mousedown', closeSet, true); }
     more.onmousedown = function (e) { e.stopPropagation(); };
@@ -703,7 +724,7 @@
   // Drag the tile to move it, drag its corner to grow it back, or double-click it to restore the normal size.
   var MINI_W = 420, MINI_H = 280;
   function isMini(s) { return s.w < MINI_W || s.h < MINI_H; }
-  function fit(id) { var n = nodes[id] && nodes[id].root, s = sz[id]; if (n && s) { n.style.width = s.w + 'px'; n.style.height = s.h + 'px'; n.classList.toggle('mini', isMini(s)); } }
+  function fit(id) { var n = nodes[id] && nodes[id].root, s = sz[id]; if (n && s) { n.style.width = s.w + 'px'; n.style.height = s.h + 'px'; n.classList.toggle('mini', isMini(s)); puckVars(n, s.w, s.h); } }
   // Turn an Asterris-injected prompt into a one-line explanation of what happened.
   function autoNote(txt) {
     var shot = /A screenshot of your connected canvas (\w+) "([^"]*)"/.exec(txt);
@@ -744,7 +765,7 @@
     // bring the card fully into view first (pan to centre it; zoom out only if it doesn't fit), so the screenshot shows all of it
     var V = AsterisView.get(), L = parseFloat(c.style.left) || 0, T = parseFloat(c.style.top) || 0, W = parseFloat(c.style.width) || c.offsetWidth, H = parseFloat(c.style.height) || c.offsetHeight;
     var vr = vw.getBoundingClientRect(), z = Math.min(1, (vr.width - 40) / W, (vr.height - 40) / H, Math.max(V.z, 0.3)); z = Math.max(z, 0.3);
-    AsterisView.set(vr.width / 2 - (L + W / 2) * z, vr.height / 2 - (T + H / 2) * z, z);
+    AsterisView.set(vr.width / 2 - (L + W / 2) * z, vr.height / 2 - (T + H / 2) * z, z, true);
     setTimeout(function () {
       var q = c.getBoundingClientRect(), r = vw.getBoundingClientRect();
       var x = Math.max(q.left, r.left), y = Math.max(q.top, r.top), x2 = Math.min(q.right, r.right), y2 = Math.min(q.bottom, r.bottom);
@@ -920,6 +941,11 @@
 
   window.AsterisNodes = {
     redraw: function () { drawLinks(); },
+    // a worker just changed size or came back from full screen: its box, its chat and the lines, now rather than on the next update
+    refresh: function (id) {
+      var n = nodes[id]; if (n) { place(id); fit(id); if (n.w && !n.root.classList.contains('rawview')) renderChat(n, n.w); }
+      drawLinks();
+    },
     // the other computer confirmed a message, or it couldn't be delivered (then it goes back into the box)
     onRemoteSend: function (d) {
       var nd = nodes[d.id]; if (!nd) { if (!d.ok && window.AsterisToast) AsterisToast('Not sent. ' + d.error); return; }
@@ -1008,6 +1034,7 @@
         for (var id in nodes) if (!ids[id]) { termClose(nodes[id]); nodes[id].root.remove(); delete nodes[id]; delete pos[id]; }
         links = s.links || []; if (!drag) drawLinks();
         (s.elements || []).forEach(function (el) { var c = document.querySelector('.cv-card[data-id="' + el.id + '"]'); if (c) c.style.borderTop = el.config && el.config.color ? '3px solid ' + el.config.color : ''; });
+        if (window.AsterisLook) AsterisLook.apply(s); // per-worker and per-group colours
         applyCollapse(); ensureHandles(); paintSel(); if (window.AsterisSettle) AsterisSettle();
       } catch (e) { if (window.console) console.error('nodes', e); }
     }

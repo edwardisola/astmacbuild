@@ -48,6 +48,7 @@ class CanvasSync {
     for (const w of c.workers) if (on(w.m.boardId)) { const m = clone(w.m); for (const k of LOCAL_W) delete m[k]; m.boardId = id; out.workers[m.id] = m; }
     for (const e of c.elements) if (on(e.boardId)) { const x = clone(e); if (x.config) for (const k of LOCAL_CFG) delete x.config[k]; out.elements[x.id] = x; }
     for (const l of c.links) if (out.workers[l.from]) out.links[l.id] = clone(l);
+    const chat = c.assistant.shared(id); if (chat.length) out.assistant = chat; // the assistant's conversation about this canvas
     return out;
   }
 
@@ -94,14 +95,23 @@ class CanvasSync {
     for (const b of this.core.boards) {
       const id = b.id; if (!h.isMine(id)) continue; // only the computer running a canvas saves it
       const k = this.state.boards[id], data = this.snapshot(id), sig = canon(data);
+      // the conversation is extra: if the account refuses the copy with it (too big, a rule on the table), save the canvas without
+      const save = async (go) => {
+        try { return await go(data); }
+        catch (e) {
+          if (!data.assistant || !/^4(00|13) /.test(e.message)) throw e;
+          if (!this.toldChat) { this.toldChat = true; this.core.addLog('Canvas saved without the assistant conversation, which the account refused: ' + e.message); }
+          const { assistant, ...canvas } = data; return go(canvas);
+        }
+      };
       if (!k) {
         if (inCloud.has(id)) continue;
         if (!KINDS.some((x) => Object.keys(data[x]).length) && this.core.boards.length === 1) continue; // an untouched starter canvas
-        try { await h.api('POST', '/rest/v1/canvas_boards', { user_id: this.state.userId, board_id: id, data, rev: 1, device_id: me }, { Prefer: 'return=minimal' }); }
+        try { await save((d) => h.api('POST', '/rest/v1/canvas_boards', { user_id: this.state.userId, board_id: id, data: d, rev: 1, device_id: me }, { Prefer: 'return=minimal' })); }
         catch (e) { if (/^409/.test(e.message)) { this.soon(); continue; } throw e; }
         this.state.boards[id] = { rev: 1, sig, deleted: false }; n++;
       } else if (k.deleted || k.sig !== sig) {
-        const res = await patch(id, k.rev, { data, deleted: false });
+        const res = await save((d) => patch(id, k.rev, { data: d, deleted: false }));
         if (res && res.length) { this.state.boards[id] = { rev: k.rev + 1, sig, deleted: false }; n++; }
         else this.soon(); // the revision moved (e.g. just taken over): read it and save again
       }
@@ -121,6 +131,7 @@ class CanvasSync {
     // everything is added or updated before anything is removed, so a worker moved between canvases isn't dropped
     for (const x of live) { const r = this.upsert(x.id, x.d); structural = r.structural || structural; added = r.newBoard || added; }
     for (const x of live) structural = this.prune(x.id, x.d) || structural;
+    for (const x of live) c.assistant.takeShared(x.id, x.d.assistant);
     if (!live.length && !structural) return;
     if (structural) { c.history.undoStack = []; c.history.redoStack = []; c.history.last = null; } // undo must not touch another computer's canvas
     c.save(); c.lastJson = '';

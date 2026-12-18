@@ -1136,3 +1136,40 @@ main.on{animation:scrIn .18s ease-out}
 .tr-off{display:flex;align-items:center;gap:6px;margin-top:9px;font-size:11.5px;color:var(--dim);cursor:pointer;user-select:none}.tr-off input{margin:0;accent-color:var(--accent)}
 .tr-x{position:absolute;right:8px;top:6px;background:none;border:0;color:var(--dim);font-size:18px;line-height:1;padding:2px 6px;cursor:pointer}.tr-x:hover{color:var(--text);border:0}
 @media (prefers-reduced-motion:reduce){.tr-ring.on{animation:none}.tr-card,.tr-ring{transition:opacity .15s}}
+/* top-left canvas names: large enough to read at a glance */
+.bt{font-size:calc(17px * var(--sz-tabs,1));font-weight:600;padding:calc(10px * var(--sz-tabs,1)) calc(18px * var(--sz-tabs,1));max-width:calc(300px * var(--sz-tabs,1))}
+.bt.add{font-size:calc(22px * var(--sz-tabs,1));padding:calc(8px * var(--sz-tabs,1)) 16px}.bt .bx{font-size:calc(18px * var(--sz-tabs,1))}
+.bt .bic svg{width:calc(16px * var(--sz-tabs,1));height:calc(16px * var(--sz-tabs,1))}
+/* worker and group box titles: larger than the text around them, scaled by the size picked (Settings > Canvas view, or the assistant) */
+.nd-head .nd-name{font-size:calc(130% * var(--sz-titles,1))}
+.cv-card .cv-title{font-size:calc(15px * var(--sz-titles,1))}.cv-card.k-group .cv-title{font-size:calc(18px * var(--sz-titles,1))}
+/* photos and documents waiting to go to the assistant */
+.ch-att{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px 0}.ch-att:empty{display:none}
+.ch-chip{display:inline-flex;align-items:center;gap:6px;max-width:260px;height:30px;padding:0 4px 0 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font-size:12px}
+.ch-chip img{width:22px;height:22px;object-fit:cover;border-radius:3px;flex:none}.ch-chip i{font-style:normal}
+.ch-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ch-chip.up{opacity:.55}.ch-chip.bad{border-color:var(--bad)}
+.ch-chip button{background:none;border:0;color:var(--dim);cursor:pointer;font-size:14px;line-height:1;padding:0 3px}.ch-chip button:hover{color:var(--bad)}
+.ch-dock .ch-in button.ch-clip{flex:none;height:36px;padding:0 10px;background:transparent;border:1px solid var(--line);color:var(--text);font-size:17px}
+.cdock.drop .ch-dock{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+/* per-worker and per-group looks (look.js) */
+.lk-btn{flex:none;background:none;border:0!important;color:var(--dim);font-size:16px;line-height:1;padding:2px 6px;cursor:pointer;pointer-events:auto}.lk-btn:hover{color:var(--accent)}
+.lk-pop{position:fixed;z-index:10002;width:348px;max-width:96vw;max-height:92vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:0 14px 36px rgba(0,0,0,.45);font-size:12.5px}
+.lk-hd{display:flex;align-items:baseline;gap:8px;margin-bottom:8px}.lk-hd b{font-size:15px}.lk-sub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}
+.lk-x{background:none;border:0;color:var(--dim);font-size:18px;cursor:pointer;padding:0 4px}
+.lk-row{display:flex;align-items:flex-start;gap:10px;margin-bottom:10px}.lk-lbl{width:72px;flex:none;color:var(--dim);padding-top:3px}
+.lk-sws{display:flex;flex-wrap:wrap;gap:6px;flex:1}
+button.lk-sw{width:22px;height:22px;padding:0;border-radius:50%!important;border:2px solid transparent;cursor:pointer}
+button.lk-sw.on{box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--accent)}
+button.lk-sw.none{background:linear-gradient(135deg,transparent 45%,var(--bad) 45%,var(--bad) 55%,transparent 55%);border:1px solid var(--line)}
+.lk-any{width:30px;height:24px;padding:0;border:1px solid var(--line);background:none;cursor:pointer}
+.lk-opt{padding:3px 9px;border:1px solid var(--line);background:var(--bg);color:var(--text);cursor:pointer;text-align:center}.lk-opt.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 18%,var(--bg))}
+.lk-reset{width:100%;border:1px solid var(--line);background:none;color:var(--text);padding:6px;cursor:pointer;text-align:center}.lk-reset:hover{border-color:var(--accent)}
+/* reading along: what the draft is about, floating just above the message box */
+#chat.cdock{position:relative}
+.ch-over{position:absolute;left:26px;right:26px;max-width:800px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px;pointer-events:none;z-index:30}
+.ch-over>*{pointer-events:auto;background:var(--panel);border:1px solid var(--line);border-radius:99px;box-shadow:0 4px 14px rgba(0,0,0,.35);font-size:12px;padding:4px 11px;color:var(--text);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.ch-over .ch-intent{color:var(--dim);font-style:italic}.ch-over .ch-c{display:inline-flex;gap:6px;align-items:center}.ch-over .ch-c i{font-style:normal;color:var(--accent)}
+.ch-over button.ch-to{margin-left:auto;background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;cursor:pointer}
+.ch-over>.new{animation:ch-pop .16s ease-out}
+.cdock.reading .ch-sheet .ch-chips{visibility:hidden}
+@keyframes ch-pop{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}

@@ -85,6 +85,7 @@ Use “Take over” at the top of the canvas to move them to this computer.`;
   setCloud(c) {
     const was = this.active();
     this.cloud = c && c.token ? { url: String(c.url), key: String(c.key), token: String(c.token), userId: String(c.userId || ''), paid: !!c.paid, plan: String(c.plan || '') } : null;
+    if (this.core.cloudNotify) this.core.cloudNotify.signedIn(this.cloud);
     if (this.active() && !was) { this.wasActive = true; this.saveHosts(); this.sync(); }
     if (!this.active()) this.readyOk();
     this.core.lastJson = '';

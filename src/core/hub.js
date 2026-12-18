@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path'), https = require('https');
 const { execFile } = require('child_process');
 const { Diffs } = require('./diffs');
 
-const MULTI = ['activity', 'github', 'diff', 'folder', 'instruct', 'code']; // element kinds that link to many groups/workers
+const MULTI = ['activity', 'github', 'diff', 'folder', 'instruct', 'code', 'notify']; // element kinds that link to many groups/workers
 const MAX_EVENTS = 400;
 
 function plain(t) { return String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim(); }
@@ -117,12 +117,28 @@ class Hub {
     this.groupOf(w).forEach((g) => this.members(g).forEach((m) => s.add(m.m.id)));
     s.delete(w.m.id); return [...s].map((id) => this.core.find(id)).filter(Boolean);
   }
+  // a worker changing how something looks: outbox {"style":{...},"target":"me"|"<worker>"|"<group box>"}. It may restyle itself,
+  // workers it is connected to and the group boxes it is in (anything, when "only connected workers can message" is off).
+  restyle(w, o) {
+    const open = this.core.settings.connectedOnlyMessages === false, peers = this.peersOf(w), mine = this.groupOf(w);
+    const k = String(o.target || 'me').trim().toLowerCase(), board = w.m.boardId || 'main';
+    const worker = ['me', 'self', w.m.name.toLowerCase(), w.m.id].includes(k) ? w : this.core.workers.find((x) => (x.m.boardId || 'main') === board && (x.m.name.toLowerCase() === k || x.m.id === k));
+    const group = !worker && this.core.elements.find((e) => e.kind === 'group' && (e.boardId || 'main') === board && (e.id === k || String(e.title || '').toLowerCase() === k));
+    const allowed = worker ? worker === w || open || peers.includes(worker) : group && (open || mine.includes(group));
+    const tell = (text) => w.queue.push({ kind: 'note', text: '[Asterris] ' + text });
+    if (!allowed) return tell(`Nothing was restyled: you can change your own look, workers you're connected to and group boxes you're in, not "${String(o.target).slice(0, 60)}".`);
+    const bad = this.core.setStyle(worker ? worker.m.id : group.id, o.style);
+    this.core.save(); this.ev(w, 'task', 'Changed the look of ' + (worker ? (worker === w ? 'itself' : worker.m.name) : group.title || 'a group'));
+    if (bad.length) tell('Part of your style change was not understood: ' + bad.join(', ') + '. Colours are #rrggbb or a basic colour name.');
+  }
   pollOutbox() {
     for (const w of this.core.workers) {
       const dir = path.join(w.busDir, 'outbox'); let files; try { files = fs.readdirSync(dir); } catch { try { fs.mkdirSync(dir, { recursive: true }); } catch {} continue; }
       for (const f of files) {
         if (!f.endsWith('.json')) continue; const fp = path.join(dir, f); let o;
         try { o = JSON.parse(fs.readFileSync(fp, 'utf8')); fs.unlinkSync(fp); } catch { continue; }
+        if (this.core.notify.handle(w, o)) { this.core.save(); if (!(o.text || o.message)) continue; }
+        if (o.style) { this.restyle(w, o); continue; }
         const text = String(o.text || o.message || '').trim(); if (!text) continue;
         const names = [].concat(o.to || []).map((x) => String(x).trim().toLowerCase());
         // Guardrail: a worker can only message workers it is linked to or grouped with (or one the user @mentioned to it recently).
@@ -224,6 +240,7 @@ class Hub {
     const peers = this.peersOf(w).map((p) => p.m.name), grp = this.groupOf(w).map((g) => g.title || 'Group');
     return `\nIf a browser card is linked to you (kind "browser" in index.json), write {"url":"..."} to <its id>.json to change what it shows, and {"reload":true} to refresh it after you rebuild or change anything it displays.` +
       `\nTo message another worker, write a JSON file into ${path.join(w.busDir, 'outbox')}: {"to":"<worker name>" (or "all" for everyone you're connected to),"text":"..."}. You can only message workers the user has connected you to; messages to anyone else are blocked. Write these files with your file-writing tool, not shell commands. Don't send greetings or introductions; message other workers only when you have something for them. Messages to you arrive as prompts starting with [Asterris] Message from.` +
+      `\nOnly when the user asks you to change how something looks: write {"target":"me","style":{"color":"blue","fill":"#334455","border":"dashed"}} to the outbox (target: "me", a connected worker's name or your group's name; also "text", "borderWidth", and {"reset":true}).` +
       (grp.length ? ` You are in group: ${grp.join(', ')}.` : '') + (peers.length ? ` You can message: ${peers.join(', ')}.` : '');
   }
   // ---------- git / GitHub ----------
@@ -304,8 +321,10 @@ class Hub {
       if ((el.kind === 'github' || el.kind === 'diff' || el.kind === 'code') && !this.core.elements.some((e) => e.id === r.target && e.kind === 'folder')) { this.core.toast((el.kind === 'github' ? 'GitHub cards' : el.kind === 'code' ? 'Code windows' : 'Code changes cards') + ' connect to folder nodes only'); return true; }
       if (el.kind === 'code' && r.add !== false && !(el.config.targets || []).includes(r.target)) el.config.targets = []; // a code window saves into one folder: the newest link replaces the old
       el.config = el.config || {}; const t = el.config.targets = el.config.targets || [];
+      if (el.kind === 'notify' && r.add !== false && !t.includes(r.target) && !this.core.find(r.target)) { this.core.toast('Notifications connect to workers only.'); return true; }
       const i = t.indexOf(r.target); if (i >= 0 && !r.add) t.splice(i, 1); else if (i < 0) t.push(r.target);
       if (el.kind === 'folder') { const md = el.config.modes = el.config.modes || {}; if (t.includes(r.target)) md[r.target] = md[r.target] || 'rw'; else delete md[r.target]; }
+      if (el.kind === 'notify') { const w = this.core.find(r.target); if (t.includes(r.target) && i < 0 && w) this.core.notify.connected(el, w); else if (!t.includes(r.target)) this.core.notify.disconnected(el, r.target); }
       if (el.kind === 'code' && this.core.code) this.core.code.linked(el, r.target, t.includes(r.target)); // connect = save into that folder, disconnect = becomes a copy
       return true;
     }

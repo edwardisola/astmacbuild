@@ -20,19 +20,27 @@ const withModel = (m, flag) => (safeModel(m.model) ? `${flag || '--model'} ${m.m
 // the folders connected to the worker on the canvas, as repeated "--add-dir <path>" style flags (ro: include read-only ones too)
 const dirs = (ctx, flag, ro) => [].concat(ctx.rw || [], ro ? ctx.ro || [] : []).map((d) => flag + ' ' + q(d)).join(' ');
 
+// The worker's effort level as a launch flag, only for a level this CLI takes. Not in safe mode (the CLI refused newer flags).
+const effortOf = (id, m, ctx) => (!(ctx && ctx.safe) && AGENTS[id].effortValues.includes(m.effort) ? m.effort : '');
+const withEffort = (id, m, ctx, flag) => (effortOf(id, m, ctx) ? flag + effortOf(id, m, ctx) : '');
+// What a new worker starts with. autoDefault is only set where auto mode keeps a check on risky actions (never a
+// skip-all-permissions mode such as Gemini's yolo); those still need the user to switch the worker's toggle on.
+const newEffort = (id) => (AGENTS[id] && AGENTS[id].effortValues.includes('medium') ? 'medium' : '');
+const newAutoMode = (id) => !!(AGENTS[id] && AGENTS[id].autoDefault);
+
 // Screen patterns shared by most terminal agents (each agent can override). Matched against the bottom of the screen.
 const P = {
   busy: /esc to (interrupt|cancel|stop)|ctrl\+c to (interrupt|cancel|stop)|to interrupt\)|press esc to (stop|cancel|interrupt)|esc interrupt/i,
   needs: /Allow (once|always|command|execution|this|tool)|Do you want to (proceed|run|allow|make|create|apply|execute)|Approve\b|\(y\/n\)|\[y\/N\]|\[Y\/n\]|Yes, proceed|Enter to confirm|Press Enter to|Waiting for (your )?approval|requires approval|Permission required|Run this command\?/i,
   idle: /\? for shortcuts|Type your message|for help|context left|Ask (anything|me anything|Codex)|What would you like|\/help for|send a message|for commands/i,
   // the CLI refused its arguments (older version) or couldn't find the session to resume: retry with plain args
-  argError: /Unknown (argument|option)s?:|unexpected argument|unrecognized (option|argument)|unknown (flag|option)|invalid value .* for|No previous sessions found|Invalid session identifier|No (saved )?session(s)? (found|to resume)|session( \S+)? not found|Could not find session/i,
+  argError: /Unknown (argument|option)s?:|unexpected argument|unrecognized (option|argument)|unknown (flag|option)|invalid value .* for|No previous sessions found|Invalid session identifier|No (saved )?session(s)? (found|to resume)|session( \S+)? not found|Could not find session|argument\s+'[^']*'\s+is\s+invalid|Invalid\s+values:|flags?\s+provided\s+but\s+not\s+defined/i,
 };
 
 function def(id, o) {
   return Object.assign({
     id, cmd: id, alt: [], altMatch: null, platforms: null, popular: false, blurb: '', docs: '', install: {}, signIn: 'It asks you to sign in the first time a worker starts.',
-    models: [['', 'default']], efforts: false, autoMode: false, transcript: false, sessionIdUpFront: false, hasSession: null, findSession: null,
+    models: [['', 'default']], effortValues: [], autoMode: false, autoDefault: false, transcript: false, sessionIdUpFront: false, hasSession: null, findSession: null,
     auths: [['subscription', 'Own sign-in', '']], authFiles: () => [], authEnv: [], authCmd: null,
     busy: P.busy, needs: P.needs, idle: P.idle, needsFirst: false, argError: P.argError, versionArg: '--version',
     voice: null, // { toggle: keys that start/stop its voice dictation, setup?: typed once per run first }
@@ -43,6 +51,14 @@ function def(id, o) {
   }, o);
 }
 const textOut = (out) => D.stripAnsi(out).trim();
+// the answer is in the last "result" line of an event stream
+function streamResult(out) {
+  for (const line of String(out || '').split(/\r?\n/).reverse()) {
+    let j; try { j = line[0] === '{' ? JSON.parse(line) : null; } catch { continue; }
+    if (j && j.type === 'result') { if (j.is_error) throw new Error(String(j.result || j.subtype || 'error').slice(0, 300)); return j.result || ''; }
+  }
+  return '';
+}
 const jsonField = (field) => (out) => { const j = jsonIn(out); if (!j) return textOut(out); if (j.error) throw new Error(String(j.error.message || j.error)); if (j.is_error) throw new Error(String(j[field] || 'error')); return j[field] != null ? j[field] : textOut(out); };
 
 const AGENTS = {
@@ -53,7 +69,7 @@ const AGENTS = {
     install: { win: 'irm https://claude.ai/install.ps1 | iex', mac: 'curl -fsSL https://claude.ai/install.sh | bash', npm: '@anthropic-ai/claude-code' },
     signIn: 'Log in with your Claude subscription the first time a worker starts, or pick an Anthropic API key in its sign-in menu.',
     models: [['', 'default'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['opusplan', 'Opus plan']],
-    efforts: true, autoMode: true, transcript: true, sessionIdUpFront: true, confine: 'rules',
+    effortValues: ['low', 'medium', 'high', 'xhigh', 'max'], autoMode: true, autoDefault: true, transcript: true, sessionIdUpFront: true, confine: 'rules',
     // credentials: ~/.claude/.credentials.json on Windows/Linux, the Keychain on macOS (then ~/.claude.json records the account)
     authFiles: () => { const dir = process.env.CLAUDE_CONFIG_DIR || H('.claude'); return [path.join(dir, '.credentials.json'), { p: process.env.CLAUDE_CONFIG_DIR ? path.join(dir, '.claude.json') : H('.claude.json'), has: '"oauthAccount"' }]; },
     authEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'],
@@ -63,7 +79,7 @@ const AGENTS = {
       // edits inside its own folders need no approval; anything outside them still asks; read-only folders are denied edits (policy file)
       let a = (ctx.resumed ? '--resume ' : '--session-id ') + m.sessionId + ' --add-dir ' + q(ctx.busDir) + ' ' + join([dirs(ctx, '--add-dir', true), '--permission-mode ' + (ctx.auto && !ctx.safe ? 'auto' : 'acceptEdits'), ctx.policy ? '--settings ' + q(ctx.policy) : '']);
       if (safeModel(m.model)) a += ' --model ' + m.model;
-      if (/^[a-z]+$/.test(m.effort || '')) a += ' --effort ' + m.effort;
+      a += withEffort('claude', m, ctx, ' --effort ');
       return a;
     },
     // /voice tap (claude.ai sign-in only, not API keys): Space starts when the prompt is empty, Space again stops, and 3+ words are sent
@@ -75,6 +91,17 @@ const AGENTS = {
       defaultModel: 'sonnet', systemFile: true, // instructions go in --system-prompt-file; everything else in the prompt on stdin
       args: (o) => ['-p', '--output-format', 'json', '--model', o.model || 'sonnet', '--tools', '', '--no-session-persistence', '--strict-mcp-config', '--system-prompt-file', o.systemFile],
       parse: jsonField('result'),
+      // reading a half-typed message while the user writes: the smallest model, least effort, no thinking, no user settings or hooks
+      peek: {
+        env: { MAX_THINKING_TOKENS: '0' },
+        args: (o) => ['-p', '--output-format', 'json', '--model', 'haiku', '--effort', 'low', ...(o.simple ? [] : ['--setting-sources', '']), '--tools', '', '--no-session-persistence', '--strict-mcp-config', '--system-prompt-file', o.systemFile],
+      },
+      // pictures and PDFs go in with the request as content blocks (an event stream in and out); tools stay off
+      media: {
+        args: (o) => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', o.model || 'sonnet', '--tools', '', '--no-session-persistence', '--strict-mcp-config', '--system-prompt-file', o.systemFile],
+        input: (prompt, files) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }, ...files.map((f) => ({ type: f.kind === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: f.mime, data: f.data } }))] } }) + '\n',
+        parse: streamResult,
+      },
     },
   }),
 
@@ -85,12 +112,12 @@ const AGENTS = {
     install: { win: 'irm https://chatgpt.com/codex/install.ps1 | iex', mac: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh', npm: '@openai/codex' },
     signIn: 'Choose “Sign in with ChatGPT” the first time a worker starts, or pick an OpenAI API key in its sign-in menu.',
     models: [['', 'default'], ['gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.2-astra', 'gpt-6.2-astra'], ['gpt-6.1-sol', 'gpt-6.1-sol'], ['gpt-6.1-terra', 'gpt-6.1-terra'], ['gpt-6-astra', 'gpt-6-astra'], ['gpt-6-luna', 'gpt-6-luna']],
-    authFiles: () => [path.join(process.env.CODEX_HOME || H('.codex'), 'auth.json')], authEnv: ['OPENAI_API_KEY'], confine: 'sandbox', autoMode: true,
+    authFiles: () => [path.join(process.env.CODEX_HOME || H('.codex'), 'auth.json')], authEnv: ['OPENAI_API_KEY'], confine: 'sandbox', autoMode: true, autoDefault: true, effortValues: ['low', 'medium', 'high', 'xhigh'],
     // Codex can't take a session id up front. After the first run Asterris finds this worker's own conversation in
     // Codex's session files (so two Codex workers in one folder keep separate conversations); otherwise --last.
     findSession: (m, claimed, ctx) => codexFindSession(m, claimed, m.auth === 'api' ? codexApiHome(ctx.home) : process.env.CODEX_HOME || H('.codex')),
     args(m, ctx) {
-      const a = join([withModel(m), '--ask-for-approval ' + (ctx.auto ? 'never' : 'on-request') + ' --sandbox workspace-write', ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-dir'), '--cd ' + q(ctx.cwd)]);
+      const a = join([withModel(m), '--ask-for-approval on-request --sandbox workspace-write', ctx.auto && !ctx.safe ? '-c approvals_reviewer=auto_review' : '', withEffort('codex', m, ctx, '-c model_reasoning_effort='), ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-dir'), '--cd ' + q(ctx.cwd)]);
       if (!ctx.resumed) return a;
       return a + (m.agentSessionId && !ctx.safe ? ' resume ' + m.agentSessionId : ' resume --last');
     },
@@ -113,7 +140,8 @@ const AGENTS = {
     install: { win: 'irm https://antigravity.google/cli/install.ps1 | iex', mac: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' },
     signIn: 'Sign in with your Google account in the browser the first time a worker starts. (Its login is kept in the system keychain.)',
     models: [['', 'default'], ['gemini-4-neon', 'Gemini 4 Neon'], ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'], ['gemini-4-argon', 'Gemini 4 Argon'], ['gemini-4-carbon', 'Gemini 4 Carbon'], ['gemini-3.8-flash', 'Gemini 3.8 Flash'], ['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5']],
-    args: (m, ctx) => join([withModel(m), ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-dir', true), ctx.resumed ? '-c' : '']), confine: 'rules',
+    args: (m, ctx) => join([withModel(m), withEffort('agy', m, ctx, '--effort '), ctx.auto && !ctx.safe ? '--mode auto' : '', ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-dir', true), ctx.resumed ? '-c' : '']), confine: 'rules',
+    effortValues: ['low', 'medium', 'high', 'xhigh', 'max'], autoMode: true, autoDefault: true,
     voice: { toggle: '\x1b[15~' }, // F5 starts and stops its own recording; the text lands in its prompt
     busy: /esc to cancel|Thinking\.\.\. ?\d|Running command\.\.\./i,
     needs: /Run this command\?|Accept this file edit\?|Allow creation of this file\?|Allow access to this URL\?|Allow calling this tool\?|\(y\/n\)/i,
@@ -153,7 +181,7 @@ const AGENTS = {
 
   // ---------------- GitHub / Microsoft ----------------
   copilot: def('copilot', {
-    confine: 'rules', label: 'GitHub Copilot CLI', vendor: 'GitHub', popular: true, docs: 'https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli',
+    confine: 'rules', effortValues: ['low', 'medium', 'high', 'xhigh', 'max'], label: 'GitHub Copilot CLI', vendor: 'GitHub', popular: true, docs: 'https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli',
     blurb: 'GitHub’s coding agent. Copilot plan; Claude, GPT and Gemini models.',
     install: { win: 'winget install --id GitHub.Copilot -e --accept-source-agreements --accept-package-agreements', winNeeds: 'winget', mac: 'curl -fsSL https://gh.io/copilot-install | bash', npm: '@github/copilot' },
     signIn: 'Type /login in a worker (or run “copilot login”) to sign in with GitHub.',
@@ -163,7 +191,7 @@ const AGENTS = {
     hasSession: (m) => exists(path.join(process.env.COPILOT_HOME || H('.copilot'), 'session-state', String(m.sessionId || 'x'))),
     args(m, ctx) {
       if (ctx.safe) return join([withModel(m), ctx.resumed ? '--continue' : '']);
-      return join([withModel(m), '--add-dir ' + q(ctx.busDir), dirs(ctx, '--add-dir', true), ctx.resumed ? '--resume=' + m.sessionId : '--session-id ' + m.sessionId]);
+      return join([withModel(m), withEffort('copilot', m, ctx, '--effort='), '--add-dir ' + q(ctx.busDir), dirs(ctx, '--add-dir', true), ctx.resumed ? '--resume=' + m.sessionId : '--session-id ' + m.sessionId]);
     },
     needsFirst: true, // "Esc to cancel" shows both while working and in approval menus
     busy: /\(Esc to cancel\)|Esc to cancel\)/i,
@@ -189,7 +217,7 @@ const AGENTS = {
 
   // ---------------- xAI ----------------
   grok: def('grok', {
-    confine: 'rules', label: 'Grok Build', vendor: 'xAI', docs: 'https://docs.x.ai/build/overview',
+    confine: 'rules', effortValues: ['low', 'medium', 'high', 'xhigh'], autoMode: true, autoDefault: true, label: 'Grok Build', vendor: 'xAI', docs: 'https://docs.x.ai/build/overview',
     blurb: 'xAI’s open-source coding agent. SuperGrok / X account or xAI API key.',
     install: { win: 'irm https://x.ai/cli/install.ps1 | iex', mac: 'curl -fsSL https://x.ai/cli/install.sh | bash' },
     signIn: 'Run “grok login” or sign in when a worker first starts (or set XAI_API_KEY).',
@@ -197,7 +225,7 @@ const AGENTS = {
     sessionIdUpFront: true, // -s/--session-id <uuid> starts a new session with our id; -r <id> resumes it
     args(m, ctx) {
       if (ctx.safe) return join([withModel(m, '-m'), ctx.resumed ? '--continue' : '']);
-      return join([withModel(m, '-m'), '--permission-mode default', ctx.resumed ? '--resume ' + m.sessionId : '--session-id ' + m.sessionId]);
+      return join([withModel(m, '-m'), withEffort('grok', m, ctx, '--effort '), '--permission-mode ' + (ctx.auto ? 'auto' : 'default'), ctx.resumed ? '--resume ' + m.sessionId : '--session-id ' + m.sessionId]);
     },
     busy: /\[stop\]|Thinking…|Responding…|Running…|Compacting…|Waiting for response…/,
     needs: /Allow once|Always allow this command|\bReject\b/,
@@ -214,7 +242,8 @@ const AGENTS = {
     versionArg: 'version',
     models: [['', 'default'], ['anthropic/claude-opus-5-5', 'Claude Opus 5.5'], ['openai/gpt-6-astra', 'GPT-6 Astra']],
     // Amp runs tools without asking unless you add "ask" rules (amp permissions add ask ...)
-    args: (m, ctx) => (ctx.resumed && !ctx.safe ? 'threads continue --last' : withModel(m)),
+    effortValues: ['low', 'medium', 'high', 'xhigh', 'max'],
+    args: (m, ctx) => (ctx.resumed && !ctx.safe ? 'threads continue --last' : join([withModel(m), safeModel(m.model) ? withEffort('amp', m, ctx, '--effort ') : ''])),
     needsFirst: true, // "Waiting for Approval" vs the "Waiting" busy label
     busy: /\b(Thinking|Streaming|Running Tools)\b/, needs: /Waiting for Approval/i, idle: /\? for shortcuts|ctrl\+o for commands/i,
     headless: { args: (o) => ['-x', ...(o.model ? ['--model', o.model] : [])], parse: textOut },
@@ -241,7 +270,8 @@ const AGENTS = {
     install: { npm: '@augmentcode/auggie' },
     signIn: 'Run “auggie auth login” once (a worker shows the sign-in the first time it starts).',
     authFiles: () => [path.join(process.env.AUGMENT_CACHE_DIR || H('.augment'), 'session.json')], authEnv: ['AUGMENT_SESSION_AUTH'],
-    args: (m, ctx) => join([withModel(m), ctx.safe ? '' : '--add-workspace ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-workspace', true), ctx.resumed ? '--continue' : '']),
+    effortValues: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+    args: (m, ctx) => join([withModel(m), withEffort('auggie', m, ctx, '--thinking '), ctx.safe ? '' : '--add-workspace ' + q(ctx.busDir), ctx.safe ? '' : dirs(ctx, '--add-workspace', true), ctx.resumed ? '--continue' : '']),
     busy: /escape to interrupt|Working\.\.\./i,
     needs: /requires approval|\bAllow\?/i,
     headless: { args: (o) => ['-p', '--no-tools', '--no-session', ...(o.model ? ['--model', o.model] : [])], safeArgs: (o) => ['-p', ...(o.model ? ['--model', o.model] : [])], parse: textOut },
@@ -254,7 +284,8 @@ const AGENTS = {
     install: { win: "irm 'https://cli.kiro.dev/install.ps1' | iex", mac: 'curl -fsSL https://cli.kiro.dev/install | bash' },
     signIn: 'Run “kiro-cli login” (a worker shows the sign-in the first time it starts).',
     authEnv: ['KIRO_API_KEY'], authCmd: ['whoami', '-f', 'json'],
-    args: (m, ctx) => join(['chat', ctx.safe ? '' : withModel(m), ctx.resumed ? '--resume' : '']),
+    effortValues: ['low', 'medium', 'high', 'xhigh', 'max'],
+    args: (m, ctx) => join(['chat', ctx.safe ? '' : withModel(m), withEffort('kiro', m, ctx, '--effort '), ctx.resumed ? '--resume' : '']),
     needs: /⏸|\bYes\b.*\bTrust\b.*\bNo\b|requires approval|Allow this/i,
     headless: { args: (o) => ['chat', '--no-interactive', ...(o.model ? ['--model', o.model] : [])], parse: textOut },
   }),
@@ -266,7 +297,8 @@ const AGENTS = {
     install: { win: "iex (irm 'https://junie.jetbrains.com/install.ps1')", mac: 'curl -fsSL https://junie.jetbrains.com/install.sh | bash', npm: '@jetbrains/junie' },
     signIn: 'Sign in on its welcome screen the first time a worker starts (or set JUNIE_API_KEY).',
     authEnv: ['JUNIE_API_KEY'], // its login is kept in the system keychain
-    args: (m, ctx) => join([ctx.safe ? '' : withModel(m), ctx.resumed ? '--resume' : '']),
+    effortValues: ['low', 'medium', 'high', 'xhigh', 'max'],
+    args: (m, ctx) => join([ctx.safe ? '' : withModel(m), safeModel(m.model) ? withEffort('junie', m, ctx, '--effort ') : '', ctx.resumed ? '--resume' : '']),
     busy: /esc to stop/i, needs: /Trying to run|Allow once|Always allow|reject with a reason/i, idle: /\bReady\b|Task is finished|Awaiting input/i,
   }),
 
@@ -291,7 +323,8 @@ const AGENTS = {
     install: { win: 'irm https://static.devin.ai/cli/setup.ps1 | iex', mac: 'curl -fsSL https://cli.devin.ai/install.sh | bash' },
     signIn: 'Run “devin auth login” or sign in when a worker first starts.',
     authFiles: () => [isWin ? path.join(process.env.APPDATA || H('AppData', 'Roaming'), 'devin', 'credentials.toml') : path.join(process.env.XDG_DATA_HOME || H('.local', 'share'), 'devin', 'credentials.toml')],
-    args: (m, ctx) => join([withModel(m), ctx.resumed ? '-c' : '']), // -c: the latest session in this folder
+    autoMode: true, autoDefault: true,
+    args: (m, ctx) => join([withModel(m), ctx.auto && !ctx.safe ? '--permission-mode smart' : '', ctx.resumed ? '-c' : '']), // -c: the latest session in this folder
     headless: { promptArg: true, args: (o) => ['-p', o.prompt, '--respect-workspace-trust', 'false', ...(o.model ? ['--model', o.model] : [])], parse: textOut },
   }),
 
@@ -313,7 +346,8 @@ const AGENTS = {
     signIn: 'Pick a model and API key on first start (saved in ~/.openhands).',
     authFiles: () => [H('.openhands', 'agent_settings.json')],
     versionArg: '-v',
-    args: (m, ctx) => (ctx.resumed && !ctx.safe ? '--resume --last' : ''),
+    autoMode: true, autoDefault: true,
+    args: (m, ctx) => join([ctx.auto && !ctx.safe ? '--llm-approve' : '', ctx.resumed && !ctx.safe ? '--resume --last' : '']),
     busy: /Working \(|ESC: pause/, needs: /Confirm \d+ action/i,
   }),
   // ---------------- open-source, bring-your-own-model ----------------
@@ -356,10 +390,10 @@ const AGENTS = {
     authFiles: () => [H('.qwen', 'oauth_creds.json'), { p: H('.qwen', 'settings.json'), has: /selectedType|apiKey/ }], authEnv: ['QWENCLOUD_API_KEY', 'BAILIAN_CODING_PLAN_API_KEY'],
     models: [['', 'default'], ['coder-model', 'coder-model'], ['qwen3.8-max', 'qwen3.8-max'], ['qwen3.7-plus', 'qwen3.7-plus']],
     // --session-id <uuid> up front; chats in ~/.qwen/projects/<folder>/chats/<id>.jsonl
-    sessionIdUpFront: true,
+    sessionIdUpFront: true, autoMode: true, autoDefault: true,
     hasSession: (m) => { const base = H('.qwen', 'projects'); try { return fs.readdirSync(base).some((d) => exists(path.join(base, d, 'chats', m.sessionId + '.jsonl'))); } catch { return false; } },
     args(m, ctx) {
-      const a = [withModel(m, '-m'), '--approval-mode default'];
+      const a = [withModel(m, '-m'), '--approval-mode ' + (ctx.auto && !ctx.safe ? 'auto' : 'default')];
       if (ctx.safe) return join([...a, ctx.resumed ? '-c' : '']);
       return join([...a, '--include-directories ' + q(ctx.busDir), (ctx.resumed ? '-r ' : '--session-id ') + m.sessionId]);
     },
@@ -407,7 +441,8 @@ const AGENTS = {
     signIn: 'Run “cline auth” (or sign in when a worker first starts).',
     authFiles: () => [H('.cline', 'data', 'settings', 'providers.json')], authEnv: ['CLINE_API_KEY'],
     versionArg: '-V', // -v is "verbose"
-    args: (m) => withModel(m, '-m'), // resuming needs a task id Asterris can't see yet, so each start is a new task
+    effortValues: ['none', 'low', 'medium', 'high', 'xhigh'],
+    args: (m, ctx) => join([withModel(m, '-m'), withEffort('cline', m, ctx, '--thinking ')]), // resuming needs a task id Asterris can't see yet, so each start is a new task
     needs: /Cline needs permission|Approve tool call\?|\[y\] Approve/i,
     headless: { args: (o) => ['--plan', '--json', ...(o.model ? ['-m', o.model] : []), 'Answer the request above.'], parse: ndjsonText((j) => j.type === 'run_result' && j.text) }, // plan = read-only
   }),
@@ -421,7 +456,8 @@ const AGENTS = {
     signIn: 'Sign in in the browser or paste a Mistral API key the first time a worker starts.',
     authEnv: ['MISTRAL_API_KEY'], authFiles: () => [{ p: H('.vibe', '.env'), has: /MISTRAL_API_KEY/ }],
     versionArg: '-v',
-    args: (m, ctx) => join([withModel(m), ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), !ctx.safe && ctx.autoTrust ? '--trust' : '', ctx.resumed ? '-c' : '']),
+    effortValues: ['off', 'low', 'medium', 'high', 'xhigh', 'max'], autoMode: true, autoDefault: true,
+    args: (m, ctx) => join([withModel(m), ctx.resumed ? '' : withEffort('vibe', m, ctx, '--thinking '), ctx.auto && !ctx.safe ? '--smart-approve' : '', ctx.safe ? '' : '--add-dir ' + q(ctx.busDir), !ctx.safe && ctx.autoTrust ? '--trust' : '', ctx.resumed ? '-c' : '']),
     needsFirst: true, // the interrupt hint stays on screen during approvals
     busy: /to interrupt\)/i, needs: /Waiting for approval|Permission for the|Allow once|Allow for remainder/i, idle: /· accept edits|· ask|· auto-approve|· smart-approve/i,
     headless: {
@@ -442,7 +478,8 @@ const AGENTS = {
     signIn: 'Uses your provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) or offers OpenRouter on first start.',
     authEnv: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENROUTER_API_KEY'],
     authFiles: () => [H('.aider', 'oauth-keys.env')],
-    args: (m, ctx) => join([withModel(m), ctx.resumed ? '--restore-chat-history' : '']),
+    effortValues: ['low', 'medium', 'high'],
+    args: (m, ctx) => join([withModel(m), withEffort('aider', m, ctx, '--reasoning-effort '), ctx.resumed ? '--restore-chat-history' : '']),
     busy: /Waiting for /, needs: /\(Y\)es\/\(N\)o/, idle: /(^|\n)(ask|architect|code)?>\s*$/,
     headless: {
       promptFile: true,
@@ -568,7 +605,7 @@ async function scan(settings) {
     const inst = installFor(a, tools);
     return { id: a.id, label: a.label, vendor: a.vendor, blurb: a.blurb, docs: a.docs, popular: a.popular, supported: ok, installed: !!full, path: full, version: v,
       note: full && a.outdated && a.outdated(v) ? a.outdatedNote : '',
-      signedIn: si, install: inst.cmd, installNote: inst.note || '', signIn: a.signIn, models: a.models, efforts: a.efforts, autoMode: !!a.autoMode, chat: a.transcript,
+      signedIn: si, install: inst.cmd, installNote: inst.note || '', signIn: a.signIn, models: a.models, efforts: a.effortValues.length > 0, effortValues: a.effortValues, autoMode: !!a.autoMode, chat: a.transcript,
       command, cmd: a.cmd, auths: a.auths, headless: !!a.headless };
   }));
   return { at: Date.now(), platform: process.platform, tools, agents: rows };
@@ -594,4 +631,4 @@ async function install(id, onData) {
   return ok;
 }
 
-module.exports = { AGENTS, P, scan, q, authEnv, install, commandFor, enabledIds, jsonIn, safeModel, codexApiHome };
+module.exports = { AGENTS, newEffort, newAutoMode, P, scan, q, authEnv, install, commandFor, enabledIds, jsonIn, safeModel, codexApiHome };

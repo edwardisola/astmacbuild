@@ -11,11 +11,15 @@ const { Shells } = require('./shells');
 const { Explorer } = require('./explorer');
 const { RenderWatch } = require('./renderwatch');
 const { Code } = require('./code');
-const { AGENTS, scan: scanAgents, authEnv, install: installAgent, commandFor, q } = require('./agents');
+const { AGENTS, newEffort, newAutoMode, scan: scanAgents, authEnv, install: installAgent, commandFor, q } = require('./agents');
 const D = require('./detect');
 const { Keys } = require('./keys');
 const { Cards } = require('./cards'); // dropped / pasted files, frozen figures
 const { Telemetry } = require('./telemetry'); // folder access stats (display only)
+const budget = require('./budget'); // the user's budget -> each worker's effort level
+const { CloudNotify } = require('./cloudnotify'); // notifications on the phone, and replies from it, through the user's account
+const { Notify } = require('./notify'); // the Notifications card: who may ping the user, and the checks they run
+const { mergeStyle } = require('./style');
 const { Instruct } = require('./instruct'); // user instruct cards: context + model/effort for connected workers
 const { Importer } = require('./importer');
 const agychat = require('./agychat'); // Antigravity CLI transcripts, for the chat view
@@ -48,13 +52,13 @@ const inside = (child, parent) => { const c = normP(child), p = normP(parent).re
 const unsafeFolder = (p) => inside(ROOT, p);
 // a path as Claude Code permission rules want it: //c/Users/x on Windows, //Users/x on macOS
 const rulePath = (p) => '/' + path.resolve(p).replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
-const DEF_SETTINGS = { claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : D.userShell(),
-  defaultFolder: os.homedir(), defaultCols: 110, defaultRows: 34, sendIntroPrompt: true, autoReprompt: true, autoTrustFolders: true, restoreLastCanvas: true, autoStartWorker: true, theme: 'dark', showHelp: true, tourDone: false, lowEffortMessages: true,
+const DEF_SETTINGS = { assistantReadAlong: true, tabSizePct: 100, titleSizePct: 100, minimiseSizePct: 100, claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : D.userShell(),
+  defaultFolder: os.homedir(), defaultCols: 110, defaultRows: 34, sendIntroPrompt: true, autoReprompt: true, autoTrustFolders: true, restoreLastCanvas: true, autoStartWorker: true, theme: 'dark', showHelp: true, tourDone: false, lowEffortMessages: false, lowEffortOffApplied: true,
   autoSelfReview: false, selfReviewEveryTurns: 6, maxAutoPromptsPerHour: 30,
   enabledAgents: null, agentsSetupDone: false,
   // canvas view (read by the UI) and worker behaviour; all editable in Settings
   
-  colourBlocks: true, colourBlockZoomPct: 42, pucks: true, puckZoomPct: 20, autoIntro: true, connectedOnlyMessages: true, // enabledAgents: ids picked in the setup wizard (null = every installed agent)
+  colourBlocks: true, colourBlockZoomPct: 42, fullScreenZoomPct: 150, pucks: true, puckZoomPct: 20, autoIntro: true, connectedOnlyMessages: true, // enabledAgents: ids picked in the setup wizard (null = every installed agent)
   // handoff between computers (signed-in accounts with canvas sync): see handoff.js
   handoffTranscripts: true, handoffAiSummary: true, handoffSummaryEveryTurns: 10, handoffAutoRelease: true, projectsFolder: '', remoteControl: false };
 const CHAT_LIVE = 120, CHAT_KEEP = 6000, CHAT_READ_MAX = 48 << 20, CHAT_TEXT_MAX = 12000; // conversation history: turns in the state / kept in memory / bytes read / chars per turn
@@ -132,6 +136,7 @@ class Worker {
     }
     let args = A.args(this.m, { resumed, busDir: this.busDir, cwd, safe: !!(opts.safe || this.m.safeArgs), auto: !!this.m.autoMode && !!A.autoMode, autoTrust: !!s.autoTrustFolders, home: ROOT,
       rw: acc.rw.filter((p) => normP(p) !== normP(cwd)), ro: acc.ro, policy });
+    this.launchedEffort = (/(?:--effort[ =]|--thinking |--reasoning-effort |model_reasoning_effort=)([a-z]+)/.exec(args) || [])[1] || '';
     const extra = agentId === 'claude' ? s.extraClaudeArgs : s[agentId + 'ExtraArgs']; if (extra && extra.trim()) args += ' ' + extra.trim();
     const command = this.core.commandPath(agentId);
     const env = { ...process.env }; for (const k of Object.keys(env)) if (/^CLAUDECODE|^CLAUDE_CODE_/.test(k)) delete env[k];
@@ -242,7 +247,8 @@ class Worker {
     // Asterris's own housekeeping messages run at low effort (session only, see lowEffort); real work and the user's messages never do
     this.effortTick(now);
     if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500 && !(this.voiceUntil > now) && !this.effortBusy && !(this.sysLow && !this.isSystem(this.queue[0]))) {
-      if (this.wantLow(this.queue[0])) { this.lowEffort('low'); return; }
+      const head = this.queue[0]; // lowering is tried once per message: whatever comes of it, the message is then sent
+      if (!head.lowTried && this.wantLow(head)) { head.lowTried = true; this.lowEffort('low'); return; }
       const q = this.queue.shift(); this.sendPrompt(q.text); this.core.hub.onSent(this, q); this.state = 'Busy';
       if ((q.kind === 'intro' || q.intro) && this.core.settings.autoIntro !== false) { this.introducing = now; if (q.kind === 'intro') this.introUntil = now + 120000; } // introductions run by themselves (UI shows an overlay)
     }
@@ -254,7 +260,7 @@ class Worker {
   // ("s to use this session only"); typing "/effort low" instead would overwrite the user's saved default for every Claude session.
   isSystem(q) { return !!q && (q.kind === 'intro' || q.kind === 'note' || (q.kind === 'msg' && q.intro)); }
   wantLow(q) {
-    return this.core.settings.lowEffortMessages !== false && (this.m.agent || 'claude') === 'claude' && this.isSystem(q) && !this.sysLow
+    return this.core.settings.lowEffortMessages === true && (this.m.agent || 'claude') === 'claude' && this.isSystem(q) && !this.sysLow
       && this.m.effort !== 'low' && Date.now() - (this.lowFailed || 0) > 120000;
   }
   // back to the level it was on once the housekeeping turn is over (and the user isn't typing)
@@ -290,7 +296,7 @@ class Worker {
           p.write('s');
           for (let i = 0; i < 20 && open(); i++) await wait(150);
           ok = !open();
-          if (ok) { if (to === 'low') { if (st.cur !== 'low') this.sysLow = { orig: st.cur }; } else this.sysLow = null; this.core.addLog(`${this.m.name}: effort ${st.cur} \u2192 ${want} (session only)`); }
+          if (ok) { if (to === 'low') { if (st.cur !== 'low') this.sysLow = { orig: st.cur }; else this.lowFailed = Date.now(); /* already low: nothing to lower or put back */ } else this.sysLow = null; this.core.addLog(`${this.m.name}: effort ${st.cur} \u2192 ${want} (session only)`); }
         }
         if (!ok && open()) p.write('\x1b'); // not sure of the slider: leave it as it was
       } else if (this.pty === p) p.write('\x1b');
@@ -333,7 +339,7 @@ class Worker {
 class Core {
   constructor() {
     this.settings = { ...DEF_SETTINGS }; this.workers = []; this.links = []; this.elements = []; const first = uid().slice(0, 8); this.boards = [{ id: first, name: 'Canvas 1', x: 0, y: 0, z: 1 }];
-    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.importer = new Importer(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
+    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.notify = new Notify(this, (title, body, id, from) => this.emit({ type: 'ping', title, body, id, ...from })); this.cloudNotify = new CloudNotify(this, ROOT); this.importer = new Importer(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
     this.load(); this.handoff = new Handoff(this, ROOT); this.remote = new Remote(this, ROOT); this.canvasSync = new CanvasSync(this, ROOT); this.rescanAgents();
     // Start workers once PATH matches the user's terminal (apps opened from the macOS Dock don't get it); never wait more than a few seconds.
     const go = () => {
@@ -356,6 +362,10 @@ class Core {
     try {
       const d = JSON.parse(fs.readFileSync(STATE, 'utf8'));
       Object.assign(this.settings, d.settings || {}); this.boards = d.boards?.length ? d.boards : this.boards; this.activeBoard = d.activeBoard || this.boards[0].id;
+      // full screen used to start at the colour-block zoom. A level you chose there stays your full-screen level; the old default (42) doesn't
+      const was = d.settings || {}; if (was.fullScreenZoomPct === undefined && +was.colourBlockZoomPct > 0 && +was.colourBlockZoomPct !== 42) this.settings.fullScreenZoomPct = +was.colourBlockZoomPct;
+      // installs saved with low effort on (the old default) get it turned off, once: it types /effort into the terminal
+      if (!(d.settings || {}).lowEffortOffApplied) this.settings.lowEffortMessages = false;
       this.links = (d.links || []).map((l) => ({ ...l, kind: 'colleague' })); this.elements = d.elements || []; // every link is between colleagues (older canvases had master/subordinate links)
       if (this.settings.restoreLastCanvas) this.workers = (d.workers || []).map((m) => new Worker(m, this));
     } catch {}
@@ -426,14 +436,45 @@ class Core {
       this.addLog(`${w.m.name}: folder access changed, restarting`); this.hub.ev(w, 'task', 'Folder access changed: restarted with the new folders'); w.start();
     }
   }
+  // the look of one worker or card / group box (style.js). Returns what couldn't be understood.
+  setStyle(id, patch, reset) {
+    const w = this.find(id), el = !w && this.elements.find((e) => e.id === id); if (!w && !el) return [];
+    const r = mergeStyle(w ? w.m.style : el.config && el.config.style, patch, reset);
+    if (w) { if (r.style) w.m.style = r.style; else delete w.m.style; }
+    else {
+      const config = { ...(el.config || {}) };
+      if (r.style) config.style = r.style; else delete config.style;
+      if (reset || (patch && ('color' in patch || patch.reset))) delete config.color; // the older single card colour
+      el.config = config;
+    }
+    this.lastJson = ''; return r.rejected;
+  }
   toast(text) { this.listeners.forEach((cb) => cb({ type: 'toast', text })); }
   unsafeFolder(p) { return unsafeFolder(p); }
   addWorker(x, y, cwd, agent) {
     const n = this.workers.length + 1, m = { id: uid(), name: 'Worker ' + n, x, y, cols: this.settings.defaultCols, rows: this.settings.defaultRows, cwd: '', access: 1, sessionId: uid(),
       colorIndex: this.workers.length ? Math.max(...this.workers.map((w) => w.m.colorIndex)) + 1 : 0, agent: AGENTS[agent] ? agent : (AGENTS[this.settings.defaultAgent] ? this.settings.defaultAgent : 'claude'), boardId: this.activeBoard, w: 720, h: 540, model: '', effort: '', ultracode: false, mission: '', view: 'full' };
+    m.effort = newEffort(m.agent); m.effortAuto = true; m.autoMode = newAutoMode(m.agent);
     m.colorIndex %= COLORS; const w = new Worker(m, this); this.workers.push(w);
     if (cwd) this.grantFolder(w, cwd, 'rw'); // a folder picked for the new worker becomes a folder node connected to it
     w.start(); this.addLog(`Created ${m.name}`); return w;
+  }
+  // Effort set by Asterris itself (the budget logic). Only on workers still at an effort Asterris gave them: a level the user
+  // picked, and workers from before that was recorded, are left alone. -> { ok: accepted, applied: in effect now, reason }
+  setEffort(w, level, opts) {
+    const no = (reason) => ({ ok: false, applied: false, reason });
+    if (!w || !this.workers.includes(w)) return no('no such worker');
+    const A = AGENTS[w.m.agent] || AGENTS.claude;
+    if (!A.effortValues.includes(level)) return no(A.effortValues.length ? `${A.label} has no "${level}" effort level` : `${A.label} has no effort setting`);
+    if (w.m.effortChosen || !w.m.effortAuto) return no('the user chose this worker\u2019s effort');
+    if (w.m.effort === level && w.pty && w.launchedEffort === level) return { ok: true, applied: true, reason: 'already set' };
+    w.m.effort = level; this.save(); this.addLog(`${w.m.name}: effort ${level} (${(opts && opts.by) || 'Asterris'})`);
+    // some launches can't carry a level: don't restart for nothing
+    const id = w.m.agent || 'claude';
+    if (w.m.safeArgs || ((id === 'amp' || id === 'junie') && !w.m.model) || ((id === 'amp' || id === 'vibe') && w.m.agentStarted)) return { ok: true, applied: false, reason: `saved, but ${A.label} can\u2019t be given an effort level for this session` };
+    // restarting would cut off a running turn, so a working worker gets it the next time it starts
+    if (!w.pty || w.state !== 'Idle' || w.queue.length) return { ok: true, applied: false, reason: 'applies when the worker next starts' };
+    w.start(); return { ok: true, applied: true, reason: 'restarted with the new effort' };
   }
   reviveWorker(m) { // undo of close, or a worker from a cloud-saved canvas (new session on this machine)
     m = { cols: this.settings.defaultCols, rows: this.settings.defaultRows, sessionId: uid(), w: 720, h: 540, model: '', effort: '', ultracode: false, mission: '', view: 'full', agent: 'claude', colorIndex: 0, boardId: this.activeBoard, ...m };
@@ -511,7 +552,7 @@ class Core {
   sessionExists(id) { return !!this.sessionPath(id); }
   intro(w) {
     const peers = this.links.filter((l) => l.from === w.m.id || l.to === w.m.id).map((l) => this.find(l.from === w.m.id ? l.to : l.from)?.m.name).filter(Boolean);
-    return `You are "${w.m.name}", a worker on an Asterris canvas.${peers.length ? ' Connected to: ' + peers.join(', ') + '.' : ''}\nTo show something on the canvas write JSON files into ${path.join(w.busDir, 'figures')}. First read index.json there (elements linked to you). <elementId>.json updates an element; new-<anything>.json creates one, e.g. {"kind":"figure","title":"Result","data":{...}}. A figure's data can be a chart {"chartType":"bar|line|pie|scatter","labels":[..],"series":[{"name":"n","values":[..]}]}, or {"svg":"<svg>"}, {"image":"url"}, or {"text":"...","caption":"..."}. Write files atomically, using your file-writing tool rather than shell commands (shell commands need the user's approval).` + this.accessText(w) + this.hub.introExtra(w) + this.instruct.textFor(w) + ` Reply briefly to confirm you understand.`;
+    return `You are "${w.m.name}", a worker on an Asterris canvas.${peers.length ? ' Connected to: ' + peers.join(', ') + '.' : ''}\nTo show something on the canvas write JSON files into ${path.join(w.busDir, 'figures')}. First read index.json there (elements linked to you). <elementId>.json updates an element; new-<anything>.json creates one, e.g. {"kind":"figure","title":"Result","data":{...}}. A figure's data can be a chart {"chartType":"bar|line|pie|scatter","labels":[..],"series":[{"name":"n","values":[..]}]}, or {"svg":"<svg>"}, {"image":"url"}, or {"text":"...","caption":"..."}. Write files atomically, using your file-writing tool rather than shell commands (shell commands need the user's approval).` + this.accessText(w) + this.hub.introExtra(w) + this.instruct.textFor(w) + (this.notify.cardsOf(w).length ? '\n' + this.notify.howTo(w) + ' The user wants to hear about: ' + this.notify.cardsOf(w).map((e) => '"' + (e.config.want || '') + '"').join(', ') + '.' : '') + ` Reply briefly to confirm you understand.`;
   }
   accessText(w) { // what this worker may touch; part of the setup message, so it is re-sent whenever its folders change
     const a = this.access(w), list = a.folders.map((f) => `${f.path} (${f.mode === 'rw' ? 'read & write' : 'read only'})`);
@@ -712,7 +753,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     const now = Date.now(); this.budget = Math.min(8, (this.budgetAt ? this.budget : 8) + (now - (this.budgetAt || now)) / 100); this.budgetAt = now;
     if (this.budget < 1) { if (!this.later) this.later = setTimeout(() => { this.later = null; this.tick(); }, 100); return; }
     this.syncLinked();
-    this.workers.forEach((w) => w.updateState()); this.checkAccess(); this.pollFigures(); this.telemetry.poll(); this.instruct.poll(); this.hub.afterTick(); this.hub.pollOutbox(); this.hub.pollGit(); this.hub.pollEmbeds(); this.hub.pollWatches(); this.refreshRepos(); this.handoff.tick(); this.canvasSync.tick(); this.remote.tick();
+    this.workers.forEach((w) => w.updateState()); this.checkAccess(); this.pollFigures(); this.telemetry.poll(); this.instruct.poll(); this.notify.tick(); this.cloudNotify.tick(); this.hub.afterTick(); this.hub.pollOutbox(); this.hub.pollGit(); this.hub.pollEmbeds(); this.hub.pollWatches(); this.refreshRepos(); this.handoff.tick(); this.canvasSync.tick(); this.remote.tick();
     const sel = this.find(this.selected) || this.workers[0]; if (sel) this.selected = sel.m.id;
     const screen = sel ? sel.screenText() : '';
     const s = { detail: this.detail, summary: '', summarizing: false, selected: this.selected, boards: this.boards, activeBoard: this.activeBoard, theme: this.settings.theme, savedCalls: 0,
@@ -723,7 +764,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
         const noChat = !!(m.agent && m.agent !== 'claude' && !(m.agent === 'agy' && chat.length && w.state !== 'NeedsInput' && w.state !== 'Shell'));
         const raw = !chat.length || noChat;
         return { repo: m.repo || null, noSource: !!m.noSource, sessionId: m.sessionId, agentStarted: !!m.agentStarted, auth: m.auth || 'subscription', agent: w.m.agent || 'claude', noChat, chat, chatFrom: log ? log.base : 0, inbox: this.hub.inboxOf(w), shells: this.shells.of(w), dialog: this.dialog(scr, w.state === 'Shell'), id: m.id, model: m.model, effort: m.effort, ultracode: m.ultracode, autoMode: !!m.autoMode, view: m.view || 'full', termView: !!m.termView, name: m.name, cwd: m.cwd, state: w.state, introducing: !!w.introducing, prep: this.prep(w, scr), confine: (AGENTS[w.m.agent] || AGENTS.claude).confine || 'none', private: !m.startFolder, queue: w.queue.length,
-          board: m.boardId, x: m.x, y: m.y, w: m.w, h: m.h, color: m.colorIndex, out: raw ? this.clean(w.screenText(800), 800) : this.clean(scr, 40),
+          board: m.boardId, x: m.x, y: m.y, w: m.w, h: m.h, color: m.colorIndex, style: m.style || null, out: raw ? this.clean(w.screenText(800), 800) : this.clean(scr, 40),
           last: scr.split('\n').map((l) => l.trim()).filter((l) => l.length > 3 && ![...l].every((c) => '─━│|╭╮╰╯ '.includes(c))).pop() || '' };
       }),
       events: this.hub.events.slice(-300), groups: this.hub.groups(), agents: this.agentScan || null, agentInstalls: this.installs || {}, apiKeys: this.keys.state(), git: this.hub.gitState(), diffs: this.hub.diffs.state(), links: this.links, elements: this.elements, ...this.assistant.state(), ...this.telemetry.state(), ...this.instruct.state(), ...this.handoff.state(), history: this.history.state(), screen: this.detail === 0 ? screen : '', title: '', routines: [], proposals: [], log: this.log.slice(-200), settings: this.settings };
@@ -761,7 +802,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     { const hr = this.hub.handle(r); if (hr === 'noSave') return; if (hr) { this.save(); this.tick(); return; } }
     switch (r.type) {
       case 'select': if (W()) this.selected = r.id; break;
-      case 'newWorker': { if (r.agent && AGENTS[r.agent] && !r.keepDefault) this.settings.defaultAgent = r.agent; const w = this.addWorker(r.x ?? 0, r.y ?? 0, r.cwd || undefined, r.agent); this.selected = w.m.id; break; }
+      case 'newWorker': { if (r.agent && AGENTS[r.agent] && !r.keepDefault) this.settings.defaultAgent = r.agent; const w = this.addWorker(r.x ?? 0, r.y ?? 0, r.cwd || undefined, r.agent); this.selected = w.m.id; budget.apply(this, [w]); break; }
       case 'rescanAgents': this.rescanAgents(); return;
       case 'installAgent': this.installAgent(r.id); return;
       case 'assistantAgent': { // which agent CLI (and model / sign-in) the canvas assistant uses
@@ -811,18 +852,19 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
         return;
       }
       case 'restart': if (W()) { W().m.safeArgs = false; W().start(); } break; // a manual restart tries the full options again
-      case 'setColor': if (W()) W().m.colorIndex = +r.color || 0; break;
+      case 'setColor': if (W()) { W().m.colorIndex = +r.color || 0; this.setStyle(r.id, { color: null }); } break; // a picked palette colour replaces a custom one
+      case 'setStyle': this.setStyle(r.id, r.style, r.reset); break;
       case 'moveWorker': { const w = W(); if (w) { w.m.x = r.x; w.m.y = r.y; if (typeof r.w === 'number') w.m.w = r.w; if (typeof r.h === 'number') w.m.h = r.h; } break; }
       case 'setAgent': {
         const w = W();
         if (w) {
           // switching to a different agent CLI starts a fresh conversation in that tool
-          if (r.agent && AGENTS[r.agent] && r.agent !== (w.m.agent || 'claude')) { w.m.agent = r.agent; w.m.agentStarted = false; w.m.sessionId = uid(); w.m.model = ''; w.m.effort = ''; w.m.introSig = ''; w.m.introEver = false; this.chatTurns.delete(w.m.id); this.settings.defaultAgent = r.agent; w.start(); break; }
+          if (r.agent && AGENTS[r.agent] && r.agent !== (w.m.agent || 'claude')) { w.m.agent = r.agent; w.m.agentStarted = false; w.m.sessionId = uid(); w.m.model = ''; if (!(w.m.effortChosen && (w.m.effort === '' || AGENTS[r.agent].effortValues.includes(w.m.effort)))) { w.m.effort = newEffort(r.agent); w.m.effortAuto = true; w.m.effortChosen = false; } w.m.autoMode = newAutoMode(r.agent) && w.m.autoPick !== false; w.m.introSig = ''; w.m.introEver = false; this.chatTurns.delete(w.m.id); this.settings.defaultAgent = r.agent; w.start(); break; }
           if (r.auth && r.auth !== (w.m.auth || 'subscription')) { w.m.auth = r.auth; w.start(); break; }
-          if (typeof r.autoMode === 'boolean') { if (r.autoMode !== !!w.m.autoMode) { w.m.autoMode = r.autoMode; w.start(); } break; } // auto mode: restart with the new permission flags, same conversation // switch subscription / API key: restart, same conversation
+          if (typeof r.autoMode === 'boolean') { w.m.autoPick = r.autoMode; if (r.autoMode !== !!w.m.autoMode) { w.m.autoMode = r.autoMode; w.start(); } break; } // auto mode: restart with the new permission flags, same conversation // switch subscription / API key: restart, same conversation
           const re = (r.model || '') !== w.m.model || (r.effort || '') !== w.m.effort, uc = !!r.ultracode !== w.m.ultracode;
-          w.m.model = r.model || ''; w.m.effort = r.effort || ''; w.m.ultracode = !!r.ultracode;
-          if (re) w.start(); else if (uc) w.queue.unshift({ kind: 'ultracode', text: '/ultracode ' + (w.m.ultracode ? 'on' : 'off') });
+          if ((r.effort || '') !== w.m.effort) w.m.effortChosen = true; w.m.model = r.model || ''; w.m.effort = r.effort || ''; w.m.ultracode = !!r.ultracode;
+          if (re) w.start(); else if (uc && (w.m.agent || 'claude') === 'claude') w.queue.unshift({ kind: 'ultracode', text: '/ultracode ' + (w.m.ultracode ? 'on' : 'off') });
         }
         break;
       }
@@ -845,7 +887,9 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
         w.m.termView = on; if (on) w.snap(); break;
       }
       case 'setView': if (W() && ['light', 'medium', 'full'].includes(r.view)) { W().m.view = r.view; this.save(); } break;
-      case 'chatSend': this.assistant.send(r.text, this.boards.some((b) => b.id === r.board) ? r.board : this.activeBoard); break;
+      case 'chatPeek': this.assistant.peek(r.text, this.boards.some((b) => b.id === r.board) ? r.board : this.activeBoard, r.reqId); return; // nothing changes: no save
+      case 'chatDirect': this.assistant.direct(r.worker, r.text, this.boards.some((b) => b.id === r.board) ? r.board : this.activeBoard, r.files); break;
+      case 'chatSend': this.assistant.send(r.text, this.boards.some((b) => b.id === r.board) ? r.board : this.activeBoard, r.files); break;
       case 'detail': this.detail = Math.min(3, Math.max(0, +r.level || 0)); break;
       case 'boardSwitch': { const b = this.boards.find((x) => x.id === r.id); if (b) { delete b.closed; this.activeBoard = r.id; } break; } // opening a closed canvas puts its tab back
       case 'boardClose': { // closing a tab only hides it from the tab bar; the canvas stays in "All canvases"
@@ -875,11 +919,16 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
         const e = r.element;
         if (e?.id) {
           if (e.kind === 'chart') e.kind = 'figure'; const i = this.elements.findIndex((x) => x.id === e.id), prev = i >= 0 ? this.elements[i] : null;
+          // a Notifications card's messages, checks and connections belong to the app, not the window
+          if (e.kind === 'notify') e.config = prev ? prev.config : { targets: [] };
           if (i >= 0) this.elements[i] = e; else this.elements.push(e);
           if (e.workerId && (!prev || prev.workerId !== e.workerId)) this.hub.onBind(e); // tell the worker it now feeds this card
         }
         break;
       }
+      case 'budget': { const n = budget.choose(this, r.choice); if (r.choice) this.toast(`Budget set: ${r.choice}. Effort updated on ${n} worker${n === 1 ? '' : 's'}. This guides effort; it is not a token limit.`); break; }
+      case 'notifyReply': this.notify.reply(r.id, r.worker, r.text); break;
+      case 'notifyRead': { const e = this.elements.find((x) => x.id === r.id && x.kind === 'notify'); if (e && e.config) e.config.unread = 0; break; }
       case 'elementDelete': this.elements = this.elements.filter((e) => e.id !== r.id); this.elements.forEach((e) => { if (e.config && e.config.targets) e.config.targets = e.config.targets.filter((t) => t !== r.id); }); break;
       case 'settings': if (r.value) Object.assign(this.settings, r.value); break;
       default: return; // browserBounds, titlebar, selection, chatSend, snapshot... not needed here

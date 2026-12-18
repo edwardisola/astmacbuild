@@ -146,27 +146,24 @@ function settingsCard(root) {
   var listEl = mk('div', 'su-mini'); card.appendChild(listEl);
   // which agent CLI answers the canvas assistant (same choice as the picker in the assistant bar)
   var ar = mk('div', 'st-row'), al = mk('div', 'st-l'), asel = mk('div', 'su-advin');
-  al.append(mk('b', null, 'Canvas assistant'), mk('span', 'dim', 'Which agent answers the assistant bar, its model, and how it signs in.'));
-  var aAg = mk('select', 'st-in'), aMd = mk('select', 'st-in'), aAu = mk('select', 'st-in');
+  al.append(mk('b', null, 'Canvas assistant'), mk('span', 'dim', 'Which agent answers the assistant bar, and how it signs in.'));
+  var aAg = mk('select', 'st-in'), aAu = mk('select', 'st-in');
   aAg.onchange = function () { post_({ type: 'assistantAgent', agent: aAg.value }); ar.k = ''; };
-  aMd.onchange = function () { post_({ type: 'assistantAgent', agent: aAg.value, model: aMd.value }); };
   aAu.onchange = function () {
     var o = aAu.options[aAu.selectedIndex]; if (o && o.dataset.provider && window.AsterisKeys) { AsterisKeys.open(o.dataset.provider); ar.k = ''; return; }
     post_({ type: 'assistantAgent', agent: aAg.value, auth: aAu.value });
   };
-  asel.append(aAg, aMd, aAu); ar.append(al, asel); card.appendChild(ar);
+  asel.append(aAg, aAu); ar.append(al, asel); card.appendChild(ar);
   function refreshAsst() {
     var st = S(), s = st.settings || {}, rows = rows_(), A = st.assistant || {}, keys = (st.apiKeys && st.apiKeys.providers) || {};
     var list = rows.filter(function (a) { return a.installed && a.headless && (!s.enabledAgents || s.enabledAgents.indexOf(a.id) >= 0 || a.id === A.agent); });
     var k = JSON.stringify([list.map(function (a) { return a.id; }), A, Object.keys(keys).map(function (p) { return p + keys[p].saved; })]);
-    if (ar.k === k || [aAg, aMd, aAu].indexOf(document.activeElement) >= 0) return; ar.k = k;
-    aAg.textContent = ''; aMd.textContent = ''; aAu.textContent = '';
-    if (!list.length) { var o = mk('option', null, 'No agent installed'); o.value = ''; aAg.appendChild(o); aAg.disabled = true; aMd.style.display = aAu.style.display = 'none'; return; }
+    if (ar.k === k || [aAg, aAu].indexOf(document.activeElement) >= 0) return; ar.k = k;
+    aAg.textContent = ''; aAu.textContent = '';
+    if (!list.length) { var o = mk('option', null, 'No agent installed'); o.value = ''; aAg.appendChild(o); aAg.disabled = true; aAu.style.display = 'none'; return; }
     aAg.disabled = false;
     list.forEach(function (a) { var o = mk('option', null, a.label); o.value = a.id; aAg.appendChild(o); }); aAg.value = A.agent || '';
     var a = list.filter(function (x) { return x.id === A.agent; })[0] || list[0];
-    aMd.style.display = a.models && a.models.length > 1 ? '' : 'none';
-    (a.models || []).forEach(function (m) { var o = mk('option', null, m[0] ? m[1] : 'default model'); o.value = m[0]; aMd.appendChild(o); }); aMd.value = A.model || '';
     var auths = a.auths || [['subscription', 'Own sign-in', '']]; aAu.style.display = auths.length > 1 ? '' : 'none';
     auths.forEach(function (o2) { var miss = o2[2] && !(keys[o2[2]] && keys[o2[2]].saved), op = mk('option', null, o2[1] + (miss ? ' (add key…)' : '')); op.value = o2[0]; if (miss) op.dataset.provider = o2[2]; aAu.appendChild(op); });
     aAu.value = A.auth || 'subscription';

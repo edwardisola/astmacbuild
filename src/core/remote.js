@@ -22,9 +22,9 @@ const FILE_DIRECT = 25 << 20, FILE_RELAYED = 3 << 20; // bytes: files fetched fr
 
 const set = (s) => Object.fromEntries(s.split(' ').map((k) => [k, 1]));
 // what another computer may do to a canvas. Never settings, API keys, sign-in, installs or anything else about the host.
-const FORWARD = set('send choose input restart sendNow chatOlder attach setTermView termAttach termResize setAgent closeWorker rename newWorker setColor moveWorker link unlink setView elementUpsert elementDelete targetToggle folderMode folderPath listDir folderLs explorerFolderNode codeOpen codeSave codeReload codeText diffGet diffSnapshot gitRefresh instructSet figureFreeze dropFiles chatSend undo redo boardRename boardDelete folderStatsReset outsideReset moveToBoard');
-const NO_ACK = set('input termResize termAttach codeText folderStatsReset outsideReset'); // frequent, and harmless to lose
-const REPLIES = set('toast chatOlder attached dirList folderLs diffData codeSaved codeDisk codeFocus term termSnap'); // what a host may send back to a window
+const FORWARD = set('send choose input restart sendNow chatOlder attach setTermView termAttach termResize setAgent closeWorker rename newWorker setColor setStyle moveWorker link unlink setView elementUpsert elementDelete targetToggle folderMode folderPath listDir folderLs explorerFolderNode codeOpen codeSave codeReload codeText diffGet diffSnapshot gitRefresh instructSet figureFreeze dropFiles chatSend undo redo boardRename boardDelete folderStatsReset outsideReset moveToBoard notifyReply notifyRead chatPeek chatDirect');
+const NO_ACK = set('chatPeek input termResize termAttach codeText folderStatsReset outsideReset'); // frequent, and harmless to lose
+const REPLIES = set('chatPeek toast chatOlder attached dirList folderLs diffData codeSaved codeDisk codeFocus term termSnap'); // what a host may send back to a window
 
 const pick = (o, keys) => { const out = {}; for (const k of keys) if (o && o[k] !== undefined) out[k] = o[k]; return out; };
 
@@ -208,6 +208,12 @@ class Remote {
       if (!w || !w.pty) return `${w ? w.m.name : 'That worker'} isn’t running on ${here}.`;
       c.addLog(`${w.m.name}: message from ${name}`);
     }
+    if (r.type === 'chatDirect') {
+      const to = c.find(r.worker);
+      if (!to || this.bid(to.m.boardId) !== b) return 'That worker is no longer on this canvas.';
+      if (!to.pty) return `${to.m.name} isn’t running on ${here}.`;
+      c.addLog(`${to.m.name}: message from ${name}`);
+    }
     if (r.type === 'choose') {
       const d = w && w.pty && c.dialog(w.screenText(), false), o = d && d.options[+r.index];
       if (!o || o.label !== msg.label) return 'That question changed before your answer arrived.';
@@ -343,6 +349,7 @@ class Remote {
     // a folder card waits for its answer, so it always gets one; without it the card asked again on every redraw and froze the window
     if (r.type === 'folderLs') { this.core.emit({ type: 'folderLs', reqId: r.reqId, id: r.id, sub: r.sub || '', error, entries: [] }); return; }
     if (r.type === 'send') this.core.emit({ type: 'remoteSend', id: r.id, ref: r.ref, ok: false, error, text: r.text });
+    else if (r.type === 'chatDirect') { this.core.emit({ type: 'directFailed', text: r.text }); this.core.toast(error); }
     else if (r.type === 'attach') this.core.emit({ type: 'attached', id: r.id, ref: r.ref, error });
     else if (r.type !== 'chatOlder' && Date.now() - this.toldAt > 3000) { this.toldAt = Date.now(); this.core.toast(error); }
     this.core.lastJson = '';
@@ -358,7 +365,7 @@ class Remote {
     if (r.type === 'boardRename' || r.type === 'boardDelete') return r.id;
     if (r.type === 'elementUpsert') return (r.element && (r.element.boardId || this.idBoard(r.element.id))) || active;
     if (r.type === 'moveToBoard') return this.idBoard(String((r.ids || [])[0] || '').slice(2)) || active;
-    if (r.type === 'chatSend' || r.type === 'dropFiles' || r.type === 'codeOpen' || r.type === 'explorerFolderNode') return r.board || active;
+    if (r.type === 'chatSend' || r.type === 'chatPeek' || r.type === 'chatDirect' || r.type === 'notifyReply' && r.board || r.type === 'dropFiles' || r.type === 'codeOpen' || r.type === 'explorerFolderNode') return r.board || active;
     if (r.type === 'newWorker' || r.type === 'undo' || r.type === 'redo' || r.type === 'listDir') return active;
     return this.idBoard(r.id || r.from || r.folder) || active;
   }
@@ -405,12 +412,12 @@ class Remote {
       }
       if (!msg.files.length) return true;
     }
-    const size = r.type === 'attach' ? String(r.data || '').length : r.type === 'dropFiles' ? msg.files.reduce((n, f) => n + String(f.data || '').length, 0) : String(r.text || '').length;
+    const size = r.type === 'attach' ? String(r.data || '').length : (r.type === 'chatSend' || r.type === 'chatDirect') && Array.isArray(r.files) ? r.files.reduce((n, f) => n + String((f && f.data) || '').length, 0) : r.type === 'dropFiles' ? msg.files.reduce((n, f) => n + String(f.data || '').length, 0) : String(r.text || '').length;
     const limit = this.direct.has(h.device) ? UPLOAD_DIRECT : UPLOAD_RELAYED;
     if (size > limit) { this.fail(r, `Too large to send to ${name}${this.direct.has(h.device) ? '' : ' while there is no direct connection'}.`); return true; }
     const id = crypto.randomUUID(), cmd = { t: 'cmd', id, board: b, msg, label, name: x.device.name };
     if (!NO_ACK[r.type]) {
-      this.pending.set(id, { msg: cmd, to: h.device, at: Date.now(), tried: Date.now(), name, retry: size < RETRY_MAX, wait: CMD_TIMEOUT + size / 200, r: { type: r.type, id: r.id, ref: r.ref, reqId: r.reqId, sub: r.sub, text: r.type === 'send' ? r.text : undefined } });
+      this.pending.set(id, { msg: cmd, to: h.device, at: Date.now(), tried: Date.now(), name, retry: size < RETRY_MAX, wait: CMD_TIMEOUT + size / 200, r: { type: r.type, id: r.id, ref: r.ref, reqId: r.reqId, sub: r.sub, text: r.type === 'send' || r.type === 'chatDirect' ? r.text : undefined } });
     }
     this.send(h.device, cmd); return true;
   }

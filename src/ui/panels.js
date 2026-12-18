@@ -2,7 +2,7 @@
    Link an Activity or GitHub card by dragging from its edge onto a worker or a group (drag again to unlink, or click the line). */
 (function () {
 'use strict';
-var KINDS = { group: 1, activity: 1, github: 1, diff: 1, folder: 1 };
+var KINDS = { group: 1, activity: 1, github: 1, diff: 1, folder: 1, notify: 1 };
 var COLORS = ['#d97757', '#0d99ff', '#9747ff', '#14ae5c', '#ffa629', '#f24822', '#00b5ce'];
 function post_(m) { try { chrome.webview.postMessage(m); } catch (e) { } }
 function mk(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
@@ -280,7 +280,7 @@ window.AsterisPanels = {
   },
   has: function (k) { return !!KINDS[k]; },
   paint: function (c, el) {
-    try { if (el.kind === 'group') paintGroup(c, el); else if (el.kind === 'folder') { paintFolder(c, el); if (window.AsterisExplorer) AsterisExplorer.attach(c, el); } else if (el.kind === 'activity') paintActivity(c, el); else if (el.kind === 'diff') paintDiff(c, el); else paintGithub(c, el); }
+    try { if (el.kind === 'notify') AsterisNotify.paint(c, el); else if (el.kind === 'group') paintGroup(c, el); else if (el.kind === 'folder') { paintFolder(c, el); if (window.AsterisExplorer) AsterisExplorer.attach(c, el); } else if (el.kind === 'activity') paintActivity(c, el); else if (el.kind === 'diff') paintDiff(c, el); else paintGithub(c, el); }
     catch (e) { if (window.console) console.error('panels', e); }
   }
 };
@@ -288,6 +288,7 @@ window.AsterisPanels = {
 // rail buttons (the left tool rail), styled like the built-in tools
 var RAIL_ICO = {
   group: '<rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 2"/><rect x="7" y="8" width="5" height="4"/><rect x="12" y="13" width="5" height="4"/>',
+  notify: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/>',
   activity: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
   diff: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 6.5v7M8.5 10h7M8.5 17h7"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 13h6"/>',
@@ -296,7 +297,7 @@ var RAIL_ICO = {
 function ensureRail() {
   var rail = document.getElementById('rail'), first = rail && rail.querySelector('.rg');
   if (!first || !window.AsterisAdd || first.querySelector('.pn-rb')) return;
-  [['folder', 'Folder: connect it to workers to give them access to a folder or repo'], ['group', 'Group: a frame that groups the workers inside it'], ['activity', 'Activity: what linked agents are doing and saying to each other'], ['github', 'GitHub: branch, changes, commits, CI runs and PRs for a connected folder node'], ['diff', 'Code changes: how the code in a connected folder node changed, turn by turn']].forEach(function (p) {
+  [['notify', 'Notifications: connect workers to let them notify you on desktop and phone'], ['folder', 'Folder: connect it to workers to give them access to a folder or repo'], ['group', 'Group: a frame that groups the workers inside it'], ['activity', 'Activity: what linked agents are doing and saying to each other'], ['github', 'GitHub: branch, changes, commits, CI runs and PRs for a connected folder node'], ['diff', 'Code changes: how the code in a connected folder node changed, turn by turn']].forEach(function (p) {
     var b = mk('div', 'rb tool pn-rb'); b.dataset.tip = p[1]; b.dataset.k = p[0];
     b.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + RAIL_ICO[p[0]] + '</svg>';
     b.onclick = function () { var t = document.querySelector('.tab[data-t=canvas]'); if (t) t.click(); setTimeout(function () { AsterisAdd(p[0]); }, 40); };

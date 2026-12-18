@@ -10,6 +10,7 @@
 //    or inside Asterris' own data (except the canvas file store), so no agent can inject instructions into other workers.
 //  - Nothing here can change guardrails: permission modes, folder access, messaging rules and auto-decline stay as they are.
 const fs = require('fs'), path = require('path');
+const { AGENTS } = require('./agents');
 
 const FILE_MAX = 64 * 1024, EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 const norm = (p) => { p = path.resolve(String(p)); return process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p; };
@@ -70,8 +71,11 @@ class Instruct {
       const sig = JSON.stringify(p);
       if (w.m.instructParams === sig) continue; // unchanged since we last applied it: leave manual changes alone
       w.m.instructParams = sig; if (!Object.keys(p).length) continue;
-      const model = p.model != null ? p.model : w.m.model, effort = p.effort != null && (w.m.agent || 'claude') === 'claude' ? p.effort : w.m.effort;
+      const model = p.model != null ? p.model : w.m.model, effort = p.effort != null && (p.effort === '' || ((AGENTS[w.m.agent] || AGENTS.claude).effortValues.includes(p.effort))) ? p.effort : w.m.effort;
+      // a card's level is the user's pick even when it equals the current one
+      if (p.effort && effort === p.effort && !w.m.effortChosen) { w.m.effortChosen = true; this.core.save(); }
       if (model === w.m.model && effort === w.m.effort) continue;
+      if (effort !== w.m.effort) w.m.effortChosen = true;
       w.m.model = model; w.m.effort = effort; this.core.addLog(`${w.m.name}: settings from an instruct card (model ${model || 'default'}${effort ? ', effort ' + effort : ''})`);
       if (w.pty) w.start(); // same conversation, new settings (like changing them on the worker)
       this.core.save();
