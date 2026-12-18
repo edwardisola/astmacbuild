@@ -460,7 +460,7 @@ button.p,.ch-in button,.nd-in button{background:var(--accent);border-color:var(-
 #rail .rsep+.rg{margin-top:0}
 
 /* settings page */
-#m-settings .pad{padding:28px 32px}
+#m-settings .pad{padding:28px 32px 150px} /* the last row scrolls clear of the floating assistant bar */
 #st{max-width:780px;margin:0 auto}
 .st-head{display:flex;align-items:baseline;gap:14px;margin-bottom:18px}.st-head h2{margin:0;font-size:20px}
 .st-saved{color:var(--ok);font-size:12px;opacity:0;transition:opacity .3s}
@@ -791,12 +791,6 @@ label.su-row{cursor:pointer}.su-row.on{border-color:color-mix(in srgb,var(--acce
 .su-chip{font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);background:var(--bg)}.su-chip.def{border-color:var(--accent);color:var(--accent)}
 .su-advin{display:flex;gap:6px}.su-advin input{flex:1;min-width:0}
 @media (max-width:560px){.su-row{flex-wrap:wrap}.su-acts{flex-direction:row}}
-/* assistant: agent + model picker in the input row (chat.js) */
-.ch-pick{display:flex;gap:4px;align-items:center;flex:none;align-self:center}
-.ch-pick select{font:inherit;font-size:11.5px;padding:5px 8px;border-radius:99px;background:var(--bg);border:1px solid var(--line);color:var(--text);max-width:140px;cursor:pointer}
-.ch-pick select:hover{border-color:var(--accent)}.ch-pick select:disabled{opacity:.6;cursor:default}
-.ch-pick .ch-md{max-width:120px;color:var(--dim)}
-@media (max-width:640px){.ch-pick .ch-md{display:none!important}}
 /* Settings > Agents: assistant row with three choices */
 .su-card .su-advin{flex-wrap:wrap;justify-content:flex-end;max-width:620px}
 .su-card .su-advin .st-in{min-width:0;width:auto;flex:1 1 170px}
@@ -1149,7 +1143,6 @@ main.on{animation:scrIn .18s ease-out}
 .ch-chip img{width:22px;height:22px;object-fit:cover;border-radius:3px;flex:none}.ch-chip i{font-style:normal}
 .ch-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ch-chip.up{opacity:.55}.ch-chip.bad{border-color:var(--bad)}
 .ch-chip button{background:none;border:0;color:var(--dim);cursor:pointer;font-size:14px;line-height:1;padding:0 3px}.ch-chip button:hover{color:var(--bad)}
-.ch-dock .ch-in button.ch-clip{flex:none;height:36px;padding:0 10px;background:transparent;border:1px solid var(--line);color:var(--text);font-size:17px}
 .cdock.drop .ch-dock{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
 /* per-worker and per-group looks (look.js) */
 .lk-btn{flex:none;background:none;border:0!important;color:var(--dim);font-size:16px;line-height:1;padding:2px 6px;cursor:pointer;pointer-events:auto}.lk-btn:hover{color:var(--accent)}
@@ -1164,12 +1157,63 @@ button.lk-sw.none{background:linear-gradient(135deg,transparent 45%,var(--bad) 4
 .lk-any{width:30px;height:24px;padding:0;border:1px solid var(--line);background:none;cursor:pointer}
 .lk-opt{padding:3px 9px;border:1px solid var(--line);background:var(--bg);color:var(--text);cursor:pointer;text-align:center}.lk-opt.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 18%,var(--bg))}
 .lk-reset{width:100%;border:1px solid var(--line);background:none;color:var(--text);padding:6px;cursor:pointer;text-align:center}.lk-reset:hover{border-color:var(--accent)}
-/* reading along: what the draft is about, floating just above the message box */
 #chat.cdock{position:relative}
-.ch-over{position:absolute;left:26px;right:26px;max-width:800px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px;pointer-events:none;z-index:30}
-.ch-over>*{pointer-events:auto;background:var(--panel);border:1px solid var(--line);border-radius:99px;box-shadow:0 4px 14px rgba(0,0,0,.35);font-size:12px;padding:4px 11px;color:var(--text);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-.ch-over .ch-intent{color:var(--dim);font-style:italic}.ch-over .ch-c{display:inline-flex;gap:6px;align-items:center}.ch-over .ch-c i{font-style:normal;color:var(--accent)}
-.ch-over button.ch-to{margin-left:auto;background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;cursor:pointer}
-.ch-over>.new{animation:ch-pop .16s ease-out}
-.cdock.reading .ch-sheet .ch-chips{visibility:hidden}
 @keyframes ch-pop{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+/* nested canvases (nest.js): the node's preview, the way back, and the insert menu */
+.cv-card.k-canvas .cv-bind{display:none}
+.nest{display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;cursor:pointer}
+.nest-note{flex:none;padding:6px 10px;font-size:12px;color:var(--warn);border-bottom:1px solid var(--line)}
+.nest-note.bad{color:var(--bad)}
+.nest-pic{flex:1;min-height:0;display:flex;padding:8px;background:var(--bg)}
+.nest-pic svg{width:100%;height:100%}
+.nest-empty{margin:auto;color:var(--dim);font-size:12px;text-align:center}
+.nest-r{vector-effect:non-scaling-stroke;stroke-width:1.5}
+.nest-r.w{fill-opacity:.35}
+.nest-r.e{fill:var(--panel);stroke:var(--dim)}
+.nest-r.g{fill:none;stroke:var(--accent);stroke-dasharray:5 4}
+.nest-r.c{fill:var(--panel);stroke:var(--accent);stroke-width:2.5}
+.nest-foot{flex:none;display:flex;align-items:center;gap:8px;padding:6px 10px;border-top:1px solid var(--line);font-size:11px}
+.nest-who{flex:1;min-width:0;display:flex;gap:4px 10px;flex-wrap:wrap;max-height:36px;overflow:hidden}
+.nest-chip{display:flex;align-items:center;gap:4px;white-space:nowrap;color:var(--text)}
+.nest-chip i{width:7px;height:7px;border-radius:50%}
+.nest-dim{color:var(--dim);white-space:nowrap}
+.nest-open{flex:none;background:var(--bg);color:var(--text);border:1px solid var(--line);font:inherit;font-size:11px;padding:3px 12px;cursor:pointer}
+.nest-open:hover{border-color:var(--accent);color:var(--accent)}
+.nest-back{max-width:220px;overflow:hidden;text-overflow:ellipsis;flex:none;align-self:center;margin:0 10px 6px 0;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:3px;font:inherit;font-size:13px;font-weight:600;padding:6px 14px;cursor:pointer;white-space:nowrap}
+.nest-back:hover{border-color:var(--accent);color:var(--accent)}
+.nest-menu{max-height:60vh;overflow-y:auto;max-width:320px}
+.nest-menu .nd-mi.off{color:var(--dim);cursor:default}
+.nd-link.watch.k-canvas{stroke:var(--accent);stroke-dasharray:8 5;stroke-width:2}
+/* the assistant bar is only the message box; its settings are behind the three dots at the top right (chat.js) */
+#chat .ch-dock{position:relative}
+#chat .ch-dock button.ch-more{position:absolute;top:10px;right:14px;z-index:2;width:30px;height:30px;padding:0;background:transparent;border:0;border-radius:50%!important;color:var(--dim);font-size:19px;line-height:1;cursor:pointer;text-align:center}
+#chat .ch-dock .ch-in textarea{padding-right:44px} /* what you type stays clear of the dots */
+#chat .ch-dock button.ch-more:hover,#chat .ch-dock button.ch-more[aria-expanded=true]{color:var(--text);background:var(--bg)}
+#chat .ch-dock .ch-peek,#chat .ch-dock .ch-head,#chat .ch-dock .ch-budget,#chat .ch-dock .ch-att,#chat .ch-dock .ch-replying{padding-right:46px}
+@media (max-width:980px){#chat.cdock{padding-right:54px}} /* narrow: the bar stops short of the bug-report button, which would cover the dots */
+.ch-menu{position:fixed;z-index:9999;min-width:240px;max-height:60vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.4);color:var(--text);font-size:12.5px}
+.ch-menu button{position:relative;display:block;width:100%;text-align:left;background:none;border:0;color:var(--text);font:inherit;padding:7px 12px 7px 26px;cursor:pointer}
+.ch-menu button:hover,.ch-menu button:focus-visible{background:var(--bg);outline:none}
+.ch-menu button:disabled{color:var(--dim);cursor:default}
+.ch-menu button.on::before{content:"\2713";position:absolute;left:9px;color:var(--accent)}
+.ch-mh{padding:6px 12px 3px 26px;color:var(--dim);font-size:11px}
+.ch-msep{height:1px;background:var(--line);margin:4px 6px}
+/* reading along (chat.js): a section of the bar above the box. What the draft is about, what it mentions in groups, then send */
+.ch-read{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 16px 4px;border-top:1px solid var(--line)}
+#chat .ch-read.first{border-top:0;padding-right:52px}
+.ch-r-main{flex:1 1 360px;min-width:0;display:flex;flex-direction:column;gap:7px}
+.ch-r-intent{font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch-r-groups{display:flex;flex-wrap:wrap;gap:6px 18px}
+.ch-r-g{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.ch-r-h{margin-right:2px;color:var(--dim);font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+.ch-c{display:inline-flex;align-items:center;gap:6px;max-width:240px;height:24px;padding:0 10px;border:1px solid var(--line);border-radius:99px;background:var(--bg);color:var(--text);font-size:12px;white-space:nowrap}
+.ch-c>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ch-c i{font-style:normal;font-size:11px;line-height:1;color:var(--accent)}
+.ch-c i.dot{flex:none;width:8px;height:8px;border-radius:50%}
+.ch-c em{font-style:normal;font-size:10.5px;color:var(--dim)}.ch-c.busy em{color:var(--warn)}.ch-c.needsinput em{color:var(--bad)}
+.ch-c.to{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,var(--bg))}
+#chat .ch-read button.ch-to{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:9px;height:30px;padding:0 5px 0 14px;background:var(--accent);border:1px solid var(--accent);border-radius:99px!important;color:#fff;font-size:12px;font-weight:600;cursor:pointer}
+#chat .ch-read button.ch-to:hover{filter:brightness(1.08)}
+#chat .ch-read button.ch-to kbd{font:inherit;font-size:10.5px;padding:2px 8px;border-radius:99px;background:rgba(0,0,0,.22)}
+.ch-c.new,.ch-r-intent.new,.ch-to.new{animation:ch-pop .16s ease-out}
+.cdock.reading .ch-sheet .ch-chips{display:none}

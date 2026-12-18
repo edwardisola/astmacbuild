@@ -1,0 +1,13 @@
+/* Settings search (setsearch.js). In its own file so it can ship on its own. */
+.sf{position:sticky;top:-28px;z-index:5;display:flex;align-items:center;margin:-8px 0 6px;padding:8px 0;background:var(--bg)}
+.sf input{flex:1;min-width:0;background:var(--panel);color:var(--text);border:1px solid var(--line);padding:9px 40px 9px 12px;font:inherit;font-size:13px}
+.sf input:focus{outline:none;border-color:var(--accent)}
+.sf button.sf-x{position:absolute;right:5px;background:none;border:0;color:var(--dim);font-size:18px;line-height:1;padding:4px 9px;cursor:pointer}
+.sf button.sf-x:hover{color:var(--text)}
+.sf button.sf-x[hidden]{display:none}
+#st .sf-hide{display:none!important}
+#st .st-row.sf-last{border-bottom:0}
+.sf-none{padding:44px 16px;text-align:center;color:var(--dim)}
+.sf-none button{margin-left:12px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+.sf-none button:hover{border-color:var(--accent)}
+::highlight(set-find){background-color:color-mix(in srgb,var(--accent) 42%,transparent);color:var(--text)}

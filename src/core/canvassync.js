@@ -6,7 +6,7 @@
 const fs = require('fs'), path = require('path');
 
 const EVERY = 4000;
-const LOCAL_W = ['cols', 'rows', 'termView', 'chatSize', 'safeArgs', 'introSig', 'introPeers', 'introEver', 'instructParams', 'startFolder', 'agentStartedAt', 'noSource'];
+const LOCAL_W = ['cols', 'rows', 'termView', 'chatSize', 'safeArgs', 'introSig', 'introPeers', 'introEver', 'replyTo', 'instructParams', 'startFolder', 'agentStartedAt', 'noSource'];
 const LOCAL_CFG = ['embedChecked', 'noEmbed', 'reloadAt', 'missing', 'diskAt', 'mtime']; // what one computer saw on its own disk or network
 const KINDS = ['workers', 'elements', 'links'];
 

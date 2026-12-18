@@ -113,7 +113,7 @@ class Assistant {
       return { name: w.m.name, agent: w.m.agent || 'claude', state: w.state, color: colourName((w.m.style && w.m.style.color) || PALETTE[(w.m.colorIndex || 0) % PALETTE.length]), style: w.m.style, groups: boxesOf(w.m.id), x: Math.round(w.m.x), y: Math.round(w.m.y), w: Math.round(w.m.w || 360), h: Math.round(w.m.h || 270), folder: w.m.cwd, model: w.m.model || 'default', view: w.m.view || 'full', lastReply: last ? String(last.text).slice(0, 240) : '' };
     });
     const name = (id) => (c.find(id) || {}).m?.name || (c.elements.find((e) => e.id === id) || {}).title || id;
-    const cards = c.elements.filter((e) => (e.boardId || 'main') === b).map((e) => ({ id: e.id, kind: e.kind, title: e.title, x: Math.round(e.x), y: Math.round(e.y), w: Math.round(e.w), h: Math.round(e.h), boundTo: e.workerId ? name(e.workerId) : undefined, style: e.config && e.config.style,
+    const cards = c.elements.filter((e) => (e.boardId || 'main') === b).map((e) => ({ id: e.id, kind: e.kind, title: e.title, x: Math.round(e.x), y: Math.round(e.y), w: Math.round(e.w), h: Math.round(e.h), boundTo: e.workerId ? name(e.workerId) : undefined, style: e.config && e.config.style, showsCanvas: e.kind === 'canvas' ? c.canvases.nameOf((e.config || {}).board) || undefined : undefined,
       color: e.kind === 'group' ? colourName(e.config && ((e.config.style && e.config.style.color) || e.config.color)) : undefined, collapsed: (e.config && e.config.collapsed) || undefined,
       watches: e.config && e.config.targets && e.config.targets.length ? e.config.targets.map(name) : undefined, members: e.kind === 'group' ? (groups[e.id] || []).map(name) : undefined }));
     const here = new Set(c.workers.filter((w) => (w.m.boardId || 'main') === b).map((w) => w.m.id));
@@ -399,9 +399,9 @@ class Assistant {
           if (!members.length) this.layout().moved.add(el); // a new card or empty box doesn't land on what's there
           break;
         }
-        case 'updateCard': { const e = need(this.card(a.card), a.card); if (a.title) e.title = a.title; if (a.data !== undefined) e.data = a.data; if (a.url) e.config = { ...(e.config || {}), url: a.url }; H({ type: 'elementUpsert', element: e }); break; }
+        case 'updateCard': { const e = need(this.card(a.card), a.card); if (e.kind === 'canvas' && a.title) { H({ type: 'boardRename', id: (e.config || {}).board, name: String(a.title) }); break; } if (a.title) e.title = a.title; if (a.data !== undefined) e.data = a.data; if (a.url) e.config = { ...(e.config || {}), url: a.url }; H({ type: 'elementUpsert', element: e }); break; }
         case 'deleteCard': H({ type: 'elementDelete', id: need(this.card(a.card), a.card).id }); break;
-        case 'bindCard': { const e = need(this.card(a.card), a.card); e.workerId = need(this.worker(a.worker), a.worker).m.id; H({ type: 'elementUpsert', element: e }); break; }
+        case 'bindCard': { const e = need(this.card(a.card), a.card); if (e.kind === 'canvas') { H({ type: 'targetToggle', id: e.id, target: need(this.worker(a.worker), a.worker).m.id, add: true }); break; } e.workerId = need(this.worker(a.worker), a.worker).m.id; H({ type: 'elementUpsert', element: e }); break; }
         case 'theme': if (['dark', 'light', 'dusk', 'dust'].includes(a.theme)) H({ type: 'settings', value: { theme: a.theme } }); else throw new Error('unknown theme ' + a.theme); break;
         case 'moveWorker': this.place(need(this.worker(a.worker), a.worker).m, a); break;
         case 'moveCard': { const e = need(this.card(a.card), a.card); this.place(e, a); H({ type: 'elementUpsert', element: e }); break; }

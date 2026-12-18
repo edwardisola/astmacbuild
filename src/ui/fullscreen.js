@@ -10,7 +10,7 @@
   function find(id) { var l = workers(); for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i]; return null; }
   function nodeOf(id) { return document.querySelector('.cv-view .nd[data-id="' + id + '"]'); }
   // cards open the same way: the card's body is moved in (so it keeps updating) and the list shows the cards of that kind
-  var NAMES = { figure: 'Figures', browser: 'Browsers', note: 'Notes', data: 'Tables', file: 'Files', code: 'Code', instruct: 'Instructions', notify: 'Notifications', activity: 'Activity', github: 'GitHub', diff: 'Changes', folder: 'Folders' };
+  var NAMES = { figure: 'Figures', browser: 'Browsers', note: 'Notes', data: 'Tables', file: 'Files', code: 'Code', instruct: 'Instructions', notify: 'Notifications', activity: 'Activity', github: 'GitHub', diff: 'Changes', folder: 'Folders', canvas: 'Canvases' };
   function kindOf(e) { return e.kind === 'chart' ? 'figure' : e.kind; }
   function elements() { return (window.AsterisState || {}).elements || []; }
   function elFind(id) { var l = elements(); for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i]; return null; }
@@ -42,10 +42,10 @@
   }
   function paintCard() {
     var el = elFind(cur.id); if (!el || !cur.n.isConnected) { close(); return; }
-    var kind = kindOf(el), list = elements().filter(function (x) { return kindOf(x) === kind; }), label = function (x) { return x.title || (NAMES[kind] || 'Card'); };
+    var kind = kindOf(el), list = elements().filter(function (x) { return kindOf(x) === kind; }), label = function (x) { return (x.kind === 'canvas' && window.AsterisNest ? AsterisNest.title(x) : x.title) || (NAMES[kind] || 'Card'); };
     root.querySelector('.fs-title').textContent = label(el);
     var se = root.querySelector('.fs-state'); se.textContent = ''; se.className = 'fs-state'; delete se.dataset.state;
-    var side = root.querySelector('.fs-side'), sig = JSON.stringify(list.map(function (x) { return [x.id, x.title]; })) + cur.id;
+    var side = root.querySelector('.fs-side'), sig = JSON.stringify(list.map(function (x) { return [x.id, label(x)]; })) + cur.id;
     side.dataset.h = NAMES[kind] || 'Cards';
     if (side.dataset.sig === sig) return; side.dataset.sig = sig; side.textContent = '';
     list.forEach(function (x) {

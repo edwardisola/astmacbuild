@@ -1,6 +1,8 @@
 Asterris for macOS.
 
-New since 0.2.14:
+New in 0.2.19: canvases inside canvases, a simpler assistant bar and search in Settings.
+
+Also new since 0.2.14:
 - A first-run tour, API keys in Settings, voice typing for Claude Code, and pasting photos and documents into the assistant.
 - The assistant can move, colour and lay out your canvas, shows what it has picked up as you type, and can send a message straight to a worker.
 - Full-screen workers and cards: zoom in far enough and what is under the cursor opens.

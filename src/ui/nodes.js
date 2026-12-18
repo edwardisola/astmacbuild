@@ -31,7 +31,7 @@
         var t = document.elementFromPoint(e.clientX, e.clientY), n = t && t.closest && t.closest('.nd'), cd = t && t.closest && t.closest('.cv-card');
         var from = conn.id, kind = conn.kind; conn = null;
         var kOf = function (id) { var x = lastS && (lastS.elements || []).filter(function (q) { return q.id === id; })[0]; return x ? x.kind : ''; };
-        var multi = function (id) { var k = kOf(id); return k === 'activity' || k === 'github' || k === 'diff' || k === 'folder' || k === 'instruct' || k === 'notify'; };
+        var multi = function (id) { var k = kOf(id); return k === 'activity' || k === 'github' || k === 'diff' || k === 'folder' || k === 'instruct' || k === 'notify' || k === 'canvas'; };
         // GitHub / code-changes (diff) cards connect to folder nodes only
         var folderOnly = function (id) { var k = kOf(id); return k === 'github' || k === 'diff' || k === 'code'; };
         var foTip = function (id) { if (window.AsterisToast) AsterisToast((kOf(id) === 'github' ? 'GitHub cards' : kOf(id) === 'code' ? 'Code windows' : 'Code changes cards') + ' connect to folder nodes only'); };
@@ -128,6 +128,8 @@
       item('＋ Figure', function () { AsterisAdd('figure'); });
       item('＋ Browser', function () { AsterisAdd('browser'); });
       item('＋ Note', function () { AsterisAdd('note'); });
+      var cx = e.clientX, cy = e.clientY;
+      item('⧉ Insert canvas…', function () { menu = AsterisNest.insertMenu(cx, cy, w); });
       if (onNode) item('✕ Close this worker', function () { post_({ type: 'closeWorker', id: onNode.dataset.id }); });
       document.body.appendChild(menu);
     });
@@ -170,6 +172,9 @@
     m.appendChild(row);
     function item(label, fn) { var b = mk('div', 'nd-mi', label); b.onclick = function () { closeMenu(); fn(); }; m.appendChild(b); }
     var at = { x: e.clientX, y: e.clientY };
+    // inside a group box the right-click lands on the box: offer to put a canvas there
+    var box = es.length === 1 && !ws.length && lastS && (lastS.elements || []).filter(function (x) { return x.id === es[0] && x.kind === 'group'; })[0];
+    if (box) { var spot = AsterisToWorld(at.x, at.y); item('⧉ Insert canvas…', function () { menu = AsterisNest.insertMenu(at.x, at.y, spot); }); }
     item('\u25d0 Colours and look\u2026', function () { if (window.AsterisLook) AsterisLook.open(keys.map(function (k) { return { kind: k[0], id: k.slice(2) }; }), at.x, at.y); });
     if (ws.length > 1) {
       item('⇄ Link these workers', function () { for (var i = 0; i < ws.length; i++) for (var j = i + 1; j < ws.length; j++) post_({ type: 'link', from: ws[i], to: ws[j] }); });
@@ -922,7 +927,7 @@
         var rt = route(a, b); mark((isW ? 'w:' : 'e:') + tid, rt.sa); mark('e:' + el.id, rt.sb);
         var ro = el.kind === 'folder' && ((el.config.modes || {})[tid] === 'r');
         var line = sv('path', { d: rt.d, class: 'nd-link watch k-' + el.kind + (ro ? ' ro' : '') });
-        addLink(line, rt.d, function () { toggleTarget(el.id, tid); }, el.kind === 'folder' ? (ro ? 'can read ' : 'can read & write ') + (el.title || 'this folder') + ' (click to remove access)' : (el.kind === 'instruct' ? (el.title || 'Instructions') + ' apply to this ' : el.kind === 'code' ? 'Code window saves into ' : el.kind === 'github' ? 'GitHub watches ' : el.kind === 'diff' ? 'Diff watches ' : 'Activity watches ') + (isW ? 'worker' : el.kind === 'code' || el.kind === 'github' || el.kind === 'diff' ? 'folder' : 'group'));
+        addLink(line, rt.d, function () { toggleTarget(el.id, tid); }, el.kind === 'folder' ? (ro ? 'can read ' : 'can read & write ') + (el.title || 'this folder') + ' (click to remove access)' : (el.kind === 'canvas' ? 'can see and use ' + (el.title || 'this canvas') + ' (click to remove access)' : el.kind === 'instruct' ? (el.title || 'Instructions') + ' apply to this ' : el.kind === 'code' ? 'Code window saves into ' : el.kind === 'github' ? 'GitHub watches ' : el.kind === 'diff' ? 'Diff watches ' : 'Activity watches ') + (el.kind === 'canvas' ? '' : isW ? 'worker' : el.kind === 'code' || el.kind === 'github' || el.kind === 'diff' ? 'folder' : 'group'));
       });
     });
     applyUsed(used); tipCheck(); // the line under the mouse may have just been replaced

@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path'), https = require('https');
 const { execFile } = require('child_process');
 const { Diffs } = require('./diffs');
 
-const MULTI = ['activity', 'github', 'diff', 'folder', 'instruct', 'code', 'notify']; // element kinds that link to many groups/workers
+const MULTI = ['activity', 'github', 'diff', 'folder', 'instruct', 'code', 'notify', 'canvas']; // element kinds that link to many groups/workers
 const MAX_EVENTS = 400;
 
 function plain(t) { return String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim(); }
@@ -141,20 +141,46 @@ class Hub {
         if (o.style) { this.restyle(w, o); continue; }
         const text = String(o.text || o.message || '').trim(); if (!text) continue;
         const names = [].concat(o.to || []).map((x) => String(x).trim().toLowerCase());
-        // Guardrail: a worker can only message workers it is linked to or grouped with (or one the user @mentioned to it recently).
-        const peers = this.peersOf(w), open = this.core.settings.connectedOnlyMessages === false;
-        const ok = (x) => open || peers.includes(x) || ((w.mentionOk && w.mentionOk.get(x.m.id)) || 0) > Date.now();
-        const named = names.includes('all') || names.includes('group') ? peers : this.core.workers.filter((x) => x !== w && (names.includes(x.m.name.toLowerCase()) || names.includes(x.m.id)));
-        const to = named.filter(ok), blocked = named.filter((x) => !ok(x));
+        // Guardrail: a worker can only message workers it is linked to or grouped with (or one the user @mentioned to it recently),
+        // those on a canvas nested on its own that it is linked to, and whoever wrote to it through such a link (canvases.js).
+        const peers = this.peersOf(w), open = this.core.settings.connectedOnlyMessages === false, cv = this.core.canvases;
+        const ok = (x) => open || peers.includes(x) || ((w.mentionOk && w.mentionOk.get(x.m.id)) || 0) > Date.now() || cv.mayMessage(w, x);
+        const on = (x) => x.m.boardId || 'main', here = (x) => on(x) === on(w), same = (a, b) => a.m.name.toLowerCase() === b.m.name.toLowerCase();
+        const is = (x) => names.includes(x.m.name.toLowerCase()) || names.includes(x.m.id), all = names.includes('all') || names.includes('group');
+        let named;
+        if (o.canvas) { // {"canvas":"name"}: workers of that canvas
+          const ids = cv.ids(o.canvas);
+          named = this.core.workers.filter((x) => x !== w && ids.has(on(x)) && (all ? ok(x) : is(x)));
+          if (!named.length) { w.queue.push({ kind: 'note', text: `[Asterris] Your message was not delivered: ${ids.size ? `there is no worker called ${names.join(', ')} on "${o.canvas}" that you can message` : `there is no canvas called "${o.canvas}"`}.` }); this.ev(w, 'msg-fail', `Couldn't deliver to ${names.join(', ') || '(nobody)'} on ${o.canvas}: ${text}`); continue; }
+        } else {
+          named = all ? peers : this.core.workers.filter((x) => x !== w && is(x));
+          // names repeat between canvases: one you can reach on this canvas is the one meant
+          // (an unconnected one here is reported as blocked, not quietly swapped for its namesake on a linked canvas)
+          if (!all) { const near = named.filter(here); named = named.filter((x) => here(x) || names.includes(x.m.id) || !near.some((n) => same(n, x) && (ok(n) || cv.mayMessage(w, x)))); }
+        }
+        let to = named.filter(ok);
+        const blocked = named.filter((x) => !ok(x) && !to.some((t) => same(t, x))); // a namesake that did get it isn't "blocked"
+        // a canvas that runs on another computer (or nowhere right now) can't be reached from here: say so rather than hold the message
+        const gone = to.filter((x) => !here(x) && cv.away(on(x)));
+        if (gone.length) {
+          to = to.filter((x) => !gone.includes(x));
+          for (const x of gone) w.queue.push({ kind: 'note', text: `[Asterris] Your message to ${x.m.name} on "${cv.nameOf(on(x))}" was not delivered. ${cv.away(on(x))}` });
+          this.ev(w, 'msg-fail', `Couldn't deliver to ${gone.map((x) => x.m.name).join(', ')}: that canvas doesn't run on this computer`);
+        }
         if (blocked.length) {
           const who = blocked.map((x) => x.m.name).join(', ');
           this.ev(w, 'msg-blocked', `Blocked a message to ${who}: they aren't connected. Link them on the canvas to allow it.`, { toIds: blocked.map((x) => x.m.id) });
           this.core.toast(`Blocked: ${w.m.name} tried to message ${who}, but they aren't connected. Link them on the canvas to allow it.`);
-          w.queue.push({ kind: 'note', text: `[Asterris] Your message to ${who} was not delivered: you are not connected to ${blocked.length > 1 ? 'them' : 'that worker'} on the canvas. Only the user can connect workers. ${peers.length ? 'You can message: ' + peers.map((p) => p.m.name).join(', ') + '.' : 'You are not connected to any workers.'}` });
+          const far = this.core.workers.filter((x) => !here(x) && blocked.some((b) => same(b, x)) && cv.mayMessage(w, x)); // a namesake on a linked canvas needs "canvas" to be named
+          const hint = far.map((x) => ` To reach the ${x.m.name} on "${cv.nameOf(on(x))}", add "canvas":${JSON.stringify(cv.nameOf(on(x)))} to the message.`).join('');
+          w.queue.push({ kind: 'note', text: `[Asterris] Your message to ${who} was not delivered: you are not connected to ${blocked.length > 1 ? 'them' : 'that worker'} on the canvas. Only the user can connect workers. ${peers.length ? 'You can message: ' + peers.map((p) => p.m.name).join(', ') + '.' : 'You are not connected to any workers.'}${hint}` });
         }
-        if (!to.length) { if (!blocked.length) this.ev(w, 'msg-fail', `Couldn't deliver to ${names.join(', ') || '(nobody)'}: ${text}`); continue; }
+        if (!to.length) { if (!blocked.length && !gone.length) this.ev(w, 'msg-fail', `Couldn't deliver to ${names.join(', ') || '(nobody)'}: ${text}`); continue; }
         const intro = (w.introUntil || 0) > Date.now() || to.some((r) => (r.introUntil || 0) > Date.now()); // a hello between workers introduced together
-        for (const r of to) r.queue.push({ kind: 'msg', intro, mid: intro ? undefined : this.inboxAdd(r, w, text).id, text: `[Asterris] Message from "${w.m.name}": ${text}\n(Reply by writing {"to":"${w.m.name}","text":"..."} to ${path.join(r.busDir, 'outbox')}/<any>.json)` });
+        for (const r of to) {
+          const from = here(r) ? '' : cv.nameOf(on(w)); if (from) cv.heard(r, w); // across canvases the answer says which one
+          r.queue.push({ kind: 'msg', intro, mid: intro ? undefined : this.inboxAdd(r, w, text).id, text: `[Asterris] Message from "${w.m.name}"${from ? ` on canvas "${from}"` : ''}: ${text}\n(Reply by writing {"to":${JSON.stringify(w.m.name)},${from ? `"canvas":${JSON.stringify(from)},` : ''}"text":"..."} to ${path.join(r.busDir, 'outbox')}/<any>.json)` });
+        }
         this.ev(w, 'msg', text, { to: to.map((r) => r.m.name), toIds: to.map((r) => r.m.id) });
       }
     }
@@ -322,6 +348,7 @@ class Hub {
       if (el.kind === 'code' && r.add !== false && !(el.config.targets || []).includes(r.target)) el.config.targets = []; // a code window saves into one folder: the newest link replaces the old
       el.config = el.config || {}; const t = el.config.targets = el.config.targets || [];
       if (el.kind === 'notify' && r.add !== false && !t.includes(r.target) && !this.core.find(r.target)) { this.core.toast('Notifications connect to workers only.'); return true; }
+      if (el.kind === 'canvas' && r.add !== false && !t.includes(r.target) && !this.core.find(r.target) && !this.core.elements.some((e) => e.id === r.target && e.kind === 'group')) { this.core.toast('A canvas node connects to workers and group boxes.'); return true; }
       const i = t.indexOf(r.target); if (i >= 0 && !r.add) t.splice(i, 1); else if (i < 0) t.push(r.target);
       if (el.kind === 'folder') { const md = el.config.modes = el.config.modes || {}; if (t.includes(r.target)) md[r.target] = md[r.target] || 'rw'; else delete md[r.target]; }
       if (el.kind === 'notify') { const w = this.core.find(r.target); if (t.includes(r.target) && i < 0 && w) this.core.notify.connected(el, w); else if (!t.includes(r.target)) this.core.notify.disconnected(el, r.target); }

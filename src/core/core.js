@@ -26,6 +26,7 @@ const agychat = require('./agychat'); // Antigravity CLI transcripts, for the ch
 const { Handoff } = require('./handoff'); // which computer runs each canvas; handoff notes, transcripts and takeover
 const { Remote } = require('./remote'); // watching and steering workers that run on another computer
 const { CanvasSync } = require('./canvassync'); // canvases saved to the account, one by one
+const { Canvases } = require('./canvases'); // nested canvases: a node that shows another canvas, and what linked workers may do there
 
 const ROOT = process.env.ASTERRIS_HOME || path.join(os.homedir(), '.asterris-main');
 const BUS = path.join(ROOT, 'bus'), STATE = path.join(ROOT, 'state.json');
@@ -339,7 +340,7 @@ class Worker {
 class Core {
   constructor() {
     this.settings = { ...DEF_SETTINGS }; this.workers = []; this.links = []; this.elements = []; const first = uid().slice(0, 8); this.boards = [{ id: first, name: 'Canvas 1', x: 0, y: 0, z: 1 }];
-    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.notify = new Notify(this, (title, body, id, from) => this.emit({ type: 'ping', title, body, id, ...from })); this.cloudNotify = new CloudNotify(this, ROOT); this.importer = new Importer(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
+    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.notify = new Notify(this, (title, body, id, from) => this.emit({ type: 'ping', title, body, id, ...from })); this.cloudNotify = new CloudNotify(this, ROOT); this.importer = new Importer(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.canvases = new Canvases(this); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
     this.load(); this.handoff = new Handoff(this, ROOT); this.remote = new Remote(this, ROOT); this.canvasSync = new CanvasSync(this, ROOT); this.rescanAgents();
     // Start workers once PATH matches the user's terminal (apps opened from the macOS Dock don't get it); never wait more than a few seconds.
     const go = () => {
@@ -552,7 +553,7 @@ class Core {
   sessionExists(id) { return !!this.sessionPath(id); }
   intro(w) {
     const peers = this.links.filter((l) => l.from === w.m.id || l.to === w.m.id).map((l) => this.find(l.from === w.m.id ? l.to : l.from)?.m.name).filter(Boolean);
-    return `You are "${w.m.name}", a worker on an Asterris canvas.${peers.length ? ' Connected to: ' + peers.join(', ') + '.' : ''}\nTo show something on the canvas write JSON files into ${path.join(w.busDir, 'figures')}. First read index.json there (elements linked to you). <elementId>.json updates an element; new-<anything>.json creates one, e.g. {"kind":"figure","title":"Result","data":{...}}. A figure's data can be a chart {"chartType":"bar|line|pie|scatter","labels":[..],"series":[{"name":"n","values":[..]}]}, or {"svg":"<svg>"}, {"image":"url"}, or {"text":"...","caption":"..."}. Write files atomically, using your file-writing tool rather than shell commands (shell commands need the user's approval).` + this.accessText(w) + this.hub.introExtra(w) + this.instruct.textFor(w) + (this.notify.cardsOf(w).length ? '\n' + this.notify.howTo(w) + ' The user wants to hear about: ' + this.notify.cardsOf(w).map((e) => '"' + (e.config.want || '') + '"').join(', ') + '.' : '') + ` Reply briefly to confirm you understand.`;
+    return `You are "${w.m.name}", a worker on an Asterris canvas.${peers.length ? ' Connected to: ' + peers.join(', ') + '.' : ''}\nTo show something on the canvas write JSON files into ${path.join(w.busDir, 'figures')}. First read index.json there (elements linked to you). <elementId>.json updates an element; new-<anything>.json creates one, e.g. {"kind":"figure","title":"Result","data":{...}}. A figure's data can be a chart {"chartType":"bar|line|pie|scatter","labels":[..],"series":[{"name":"n","values":[..]}]}, or {"svg":"<svg>"}, {"image":"url"}, or {"text":"...","caption":"..."}. Write files atomically, using your file-writing tool rather than shell commands (shell commands need the user's approval).` + this.accessText(w) + this.hub.introExtra(w) + this.canvases.introExtra(w) + this.instruct.textFor(w) + (this.notify.cardsOf(w).length ? '\n' + this.notify.howTo(w) + ' The user wants to hear about: ' + this.notify.cardsOf(w).map((e) => '"' + (e.config.want || '') + '"').join(', ') + '.' : '') + ` Reply briefly to confirm you understand.`;
   }
   accessText(w) { // what this worker may touch; part of the setup message, so it is re-sent whenever its folders change
     const a = this.access(w), list = a.folders.map((f) => `${f.path} (${f.mode === 'rw' ? 'read & write' : 'read only'})`);
@@ -710,6 +711,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
           }
         }
         try { fs.unlinkSync(fp); } catch {}
+        if (this.canvases.cardFile(w, f, o)) { this.save(); continue; } // about a canvas nested on its own
         if (f.startsWith('new-')) {
           const kind = o.kind === 'chart' ? 'figure' : (o.kind || 'figure');
           if (!['figure', 'note', 'data', 'browser'].includes(kind)) { w.queue.push({ kind: 'note', text: `[Asterris] Workers can only create figure, note, data and browser cards; ${f} (kind "${kind}") was ignored.` }); this.hub.ev(w, 'msg-fail', `Card file ${f} ignored: workers can't create "${kind}" cards`); continue; }
@@ -753,7 +755,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     const now = Date.now(); this.budget = Math.min(8, (this.budgetAt ? this.budget : 8) + (now - (this.budgetAt || now)) / 100); this.budgetAt = now;
     if (this.budget < 1) { if (!this.later) this.later = setTimeout(() => { this.later = null; this.tick(); }, 100); return; }
     this.syncLinked();
-    this.workers.forEach((w) => w.updateState()); this.checkAccess(); this.pollFigures(); this.telemetry.poll(); this.instruct.poll(); this.notify.tick(); this.cloudNotify.tick(); this.hub.afterTick(); this.hub.pollOutbox(); this.hub.pollGit(); this.hub.pollEmbeds(); this.hub.pollWatches(); this.refreshRepos(); this.handoff.tick(); this.canvasSync.tick(); this.remote.tick();
+    this.workers.forEach((w) => w.updateState()); this.checkAccess(); this.pollFigures(); this.canvases.poll(); this.telemetry.poll(); this.instruct.poll(); this.notify.tick(); this.cloudNotify.tick(); this.hub.afterTick(); this.hub.pollOutbox(); this.hub.pollGit(); this.hub.pollEmbeds(); this.hub.pollWatches(); this.refreshRepos(); this.handoff.tick(); this.canvasSync.tick(); this.remote.tick();
     const sel = this.find(this.selected) || this.workers[0]; if (sel) this.selected = sel.m.id;
     const screen = sel ? sel.screenText() : '';
     const s = { detail: this.detail, summary: '', summarizing: false, selected: this.selected, boards: this.boards, activeBoard: this.activeBoard, theme: this.settings.theme, savedCalls: 0,
@@ -769,6 +771,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
       }),
       events: this.hub.events.slice(-300), groups: this.hub.groups(), agents: this.agentScan || null, agentInstalls: this.installs || {}, apiKeys: this.keys.state(), git: this.hub.gitState(), diffs: this.hub.diffs.state(), links: this.links, elements: this.elements, ...this.assistant.state(), ...this.telemetry.state(), ...this.instruct.state(), ...this.handoff.state(), history: this.history.state(), screen: this.detail === 0 ? screen : '', title: '', routines: [], proposals: [], log: this.log.slice(-200), settings: this.settings };
     this.remote.publish(s); this.remote.overlay(s); // send ours to whoever is watching; show other computers' workers live
+    s.nest = this.canvases.state(s.elements); // nested canvas nodes: what this computer knows about the canvas each shows
     const j = JSON.stringify(s); if (j === this.lastJson) return; this.lastJson = j; this.budget -= 1; this.listeners.forEach((cb) => cb(s));
   }
   handle(r) {
@@ -800,6 +803,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     if (r.type === 'termResize') { const w = this.find(r.id); if (w && w.m.termView) { w.resize(+r.cols || w.m.cols, +r.rows || w.m.rows); this.save(); } return; }
     this.history.before(r);
     { const hr = this.hub.handle(r); if (hr === 'noSave') return; if (hr) { this.save(); this.tick(); return; } }
+    if (this.canvases.handle(r)) { this.save(); this.tick(); return; }
     switch (r.type) {
       case 'select': if (W()) this.selected = r.id; break;
       case 'newWorker': { if (r.agent && AGENTS[r.agent] && !r.keepDefault) this.settings.defaultAgent = r.agent; const w = this.addWorker(r.x ?? 0, r.y ?? 0, r.cwd || undefined, r.agent); this.selected = w.m.id; budget.apply(this, [w]); break; }
@@ -898,7 +902,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
         break;
       }
       case 'boardCreate': { const b = { id: uid().slice(0, 8), name: r.name || 'Canvas ' + (this.boards.length + 1), x: 0, y: 0, z: 1 }; this.boards.push(b); this.activeBoard = b.id; this.handoff.onBoardCreate(b.id); break; }
-      case 'boardRename': { const b = this.boards.find((x) => x.id === r.id); if (b && String(r.name || '').trim()) b.name = r.name.trim(); break; }
+      case 'boardRename': { const b = this.boards.find((x) => x.id === r.id); if (b && String(r.name || '').trim()) { b.name = r.name.trim(); this.canvases.renamed(b); } break; }
       case 'boardView': { const b = this.boards.find((x) => x.id === r.id); if (b) { b.x = r.x; b.y = r.y; b.z = r.z; } break; }
       case 'boardDelete':
         if (this.boards.length > 1) {
@@ -912,13 +916,17 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
       case 'moveToBoard':
         for (const k of r.ids || []) {
           if (k.startsWith('w:')) { const w = this.find(k.slice(2)); if (w) w.m.boardId = r.board; }
-          else if (k.startsWith('e:')) { const e = this.elements.find((x) => x.id === k.slice(2)); if (e) e.boardId = r.board; }
+          else if (k.startsWith('e:')) {
+            const e = this.elements.find((x) => x.id === k.slice(2)); if (!e) continue;
+            if (this.canvases.mayMove(e, r.board)) e.boardId = r.board; else this.toast('A canvas can’t end up inside itself, so that node stayed where it was.');
+          }
         }
         break;
       case 'elementUpsert': {
-        const e = r.element;
+        let e = r.element;
         if (e?.id) {
           if (e.kind === 'chart') e.kind = 'figure'; const i = this.elements.findIndex((x) => x.id === e.id), prev = i >= 0 ? this.elements[i] : null;
+          if (!(e = this.canvases.upsert(prev, e))) break; // a canvas node that would make a loop
           // a Notifications card's messages, checks and connections belong to the app, not the window
           if (e.kind === 'notify') e.config = prev ? prev.config : { targets: [] };
           if (i >= 0) this.elements[i] = e; else this.elements.push(e);

@@ -1,20 +1,56 @@
 (function(){
 'use strict';
-var io=null,seen={},root,list,think,input,chips,chipBox,toggle,peek,built=false,open=false,lastSig='',agSel,pickSig='',
+var io=null,seen={},root,list,think,input,chips,chipBox,toggle,peek,built=false,open=false,lastSig='',pickSig='',
     SUGGEST=['Add a chart for Worker 1','Open a browser','Switch to dusk theme'];
 var ASK='Ask the assistant\u2026  (paste photos or documents, @ to reference a card)';
 function mk(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e;}
 function post_(m){try{if(typeof post==='function')post(m);else chrome.webview.postMessage(m);}catch(e){}}
-// which agent CLI answers: the installed agents the user picked in setup that can run one-shot (the model is the app's choice)
+// ---- the bar's settings, behind the three dots: which agent CLI answers (the installed agents the user picked in setup that
+// can run one-shot; the model is the app's choice), attaching, and the way to the rest in Settings
+var agList=[],agCur='',agSeen=0,moreBtn=null,menu=null,chooser=null;
 function fillPick(st){
   var rows=(st.agents&&st.agents.agents)||[],s=st.settings||{},en=s.enabledAgents,A=st.assistant||{},cur=A.agent||'';
   var list=rows.filter(function(a){return a.installed&&a.headless&&(!en||en.indexOf(a.id)>=0||a.id===cur);});
   var sig=JSON.stringify([list.map(function(a){return a.id;}),cur,rows.length]);if(sig===pickSig)return;pickSig=sig;
-  agSel.textContent='';
-  if(!list.length){var o=mk('option',null,rows.length?'No agent installed':'Agent\u2026');o.value='';agSel.appendChild(o);agSel.disabled=true;
-    agSel.title=rows.length?'Install an agent CLI in Settings \u2192 Agents to use the assistant':'Looking for agent CLIs\u2026';return;}
-  agSel.disabled=false;agSel.title='Which agent CLI answers the assistant';
-  list.forEach(function(a){var o=mk('option',null,a.label);o.value=a.id;agSel.appendChild(o);});agSel.value=cur;
+  agList=list;agCur=cur;agSeen=rows.length;
+  var now=list.filter(function(a){return a.id===cur;})[0];
+  if(moreBtn)moreBtn.title='Assistant settings'+(now?' (answered by '+now.label+')':'');
+  if(menu)fillMenu();
+}
+function menuItem(label,cls,run){
+  var b=mk('button',cls||null,label);b.type='button';b.setAttribute('role','menuitem');if(run)b.onclick=run;else b.disabled=true;menu.appendChild(b);return b;
+}
+function fillMenu(){
+  menu.textContent='';
+  menu.appendChild(mk('div','ch-mh','Answered by'));
+  if(!agList.length)menuItem(agSeen?'No agent installed':'Looking for agent CLIs\u2026');
+  agList.forEach(function(a){var on=a.id===agCur,b=menuItem(a.label,on?'on':'',function(){closeMenu(true);if(!on){pickSig='';post_({type:'assistantAgent',agent:a.id});}});
+    b.setAttribute('role','menuitemradio');b.setAttribute('aria-checked',on?'true':'false');});
+  menu.appendChild(mk('div','ch-msep'));
+  menuItem('Attach photos or documents\u2026','',function(){closeMenu();chooser.click();}).title='You can also paste them into the box or drop them on it';
+  menuItem('Sign-in and more in Settings\u2026','',function(){closeMenu();
+    var t=document.querySelector('.tab[data-t=settings]'),m=document.getElementById('m-settings');
+    if(t&&!(m&&m.classList.contains('on')))t.click(); // the gear closes Settings if it is already open
+    var x=document.querySelector('#st .sf-x');if(x&&!x.hidden)x.click(); // a search could be hiding the Agents card
+    setTimeout(function(){var c=document.querySelector('.su-card');if(c)c.scrollIntoView({block:'center'});},300);});
+}
+function outside(e){if(menu&&!menu.contains(e.target)&&e.target!==moreBtn)closeMenu();}
+function onSize(){closeMenu();}
+function closeMenu(focus){
+  if(!menu)return;menu.remove();menu=null;window.removeEventListener('mousedown',outside,true);window.removeEventListener('resize',onSize);
+  if(moreBtn){moreBtn.setAttribute('aria-expanded','false');if(focus)moreBtn.focus();}
+}
+function openMenu(){
+  menu=mk('div','ch-menu');menu.setAttribute('role','menu');fillMenu();document.body.appendChild(menu); // on the page: the panel would cut it off
+  var r=moreBtn.getBoundingClientRect();menu.style.right=Math.max(8,innerWidth-r.right)+'px';menu.style.bottom=(innerHeight-r.top+6)+'px';
+  menu.onkeydown=function(e){
+    e.stopPropagation();var all=[].slice.call(menu.querySelectorAll('button:not(:disabled)')),i=all.indexOf(document.activeElement);
+    if(e.key==='Escape'){e.preventDefault();closeMenu(true);}
+    else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();all[(i+(e.key==='ArrowDown'?1:-1)+all.length)%all.length].focus();}
+    else if(e.key==='Tab')closeMenu();};
+  menu.onmousedown=function(e){if(!e.target.closest('button'))e.preventDefault();}; // a click on a heading keeps the keys in the menu
+  moreBtn.setAttribute('aria-expanded','true');window.addEventListener('mousedown',outside,true);window.addEventListener('resize',onSize);
+  var first=menu.querySelector('.on')||menu.querySelector('button:not(:disabled)');if(first)first.focus();
 }
 // ---- photos and documents for the assistant: pasted, dropped or picked, shown as chips until the message is sent ----
 var files=[],attRow,MAX_FILE=30*1024*1024;
@@ -81,29 +117,58 @@ function readLocal(text){
 }
 function target(){return (model&&model.sendTo)||(local&&local.sendTo)||null;}
 var shownSig='',shownKeys={};
+// the section of the bar above the box: what the draft is about, what on the canvas it mentions (in groups), and the send button
+var KINDS=[['worker','Worker','Workers'],['group','Group','Groups'],['card','Card','Cards'],['action','Action','Actions'],['colour','Colour','Colours']];
+var LOOKS=['#d97757','#0d99ff','#9747ff','#14ae5c','#ffa629','#f24822','#00b5ce'],DOING={busy:'working',needsinput:'needs you',remote:'elsewhere'};
+var SEND_KEYS=/Mac/.test(navigator.platform||'')?'\u2318 \u21b5':'Ctrl \u21b5';
+// a worker shows as it does on the canvas: its own colour, and what it is doing
+function asOnCanvas(c){
+  var ws=(window.AsterisState||{}).workers||[],w=ws.filter(function(x){return x.id===c.id;})[0]||ws.filter(function(x){return x.name===c.label;})[0];
+  if(!w)return null;var s=String(w.state||'').toLowerCase();
+  return {colour:(w.style&&w.style.color)||LOOKS[(w.color||0)%7],state:s,doing:DOING[s]||s};
+}
 function paintOver(){
   if(!over)return;
-  var list=((local&&local.concepts)||[]).slice(),seen={};list.forEach(function(c){seen[c.label.toLowerCase()]=1;});
-  ((model&&model.concepts)||[]).forEach(function(c){if(!seen[c.label.toLowerCase()]){seen[c.label.toLowerCase()]=1;list.push(c);}});
-  list=list.slice(0,6);
-  var to=target(),intent=(model&&model.intent)||'',show=!!(list.length||to||intent);
+  var list=[],seen={},to=target(),intent=(model&&model.intent)||'';
+  if(to)list.push({kind:'worker',id:to.id,label:to.name}); // who it would go to is always among them, first
+  ((local&&local.concepts)||[]).concat((model&&model.concepts)||[]).forEach(function(c){list.push(c);});
+  list=list.filter(function(c){var k=c.kind+'|'+c.label.toLowerCase();if(seen[k])return false;seen[k]=1;return true;}).slice(0,6);
+  var looks=list.map(function(c){return c.kind==='worker'?asOnCanvas(c):null;}),show=!!(list.length||to||intent);
   over.style.display=show?'':'none';root.classList.toggle('reading',show);
-  var sig=JSON.stringify([intent,list,to]);
+  var sig=JSON.stringify([intent,list,looks,to]);
   if(sig!==shownSig){ // redrawn only when it says something new, and only what is new slides in
-    shownSig=sig;over.textContent='';var keys={};
-    var add=function(el,key){keys[key]=1;if(!shownKeys[key])el.classList.add('new');over.appendChild(el);};
-    if(intent)add(mk('span','ch-intent',intent),'i:'+intent);
-    list.forEach(function(c){var s=mk('span','ch-c ch-k-'+c.kind),i=mk('i',null,ICONS[c.kind]||'\u2022');
-      if(c.kind==='colour'&&COLOURS[c.label.toLowerCase()])i.style.color=COLOURS[c.label.toLowerCase()];
-      s.append(i,mk('span',null,c.label));add(s,'c:'+c.label.toLowerCase());});
-    if(to){var b=mk('button','ch-to','Send to '+to.name);b.type='button';b.title='Ctrl+Enter sends it straight to '+to.name+', without the assistant';
-      b.onmousedown=function(e){e.preventDefault();};b.onclick=function(){direct(to);};add(b,'t:'+to.id);}
+    shownSig=sig;over.textContent='';var keys={},main=mk('div','ch-r-main'),groups=mk('div','ch-r-groups');
+    var add=function(box,el,key){keys[key]=1;if(!shownKeys[key])el.classList.add('new');box.appendChild(el);};
+    if(intent){var line=mk('div','ch-r-intent',intent);line.title=intent;add(main,line,'i:'+intent);}
+    KINDS.forEach(function(kind){
+      var at=[];list.forEach(function(c,i){if((c.kind===kind[0])||(kind[0]==='action'&&!KINDS.some(function(k){return k[0]===c.kind;})))at.push(i);});
+      if(!at.length)return;
+      var g=mk('div','ch-r-g');g.appendChild(mk('span','ch-r-h',at.length>1?kind[2]:kind[1]));
+      at.forEach(function(i){
+        var c=list[i],w=looks[i],chip=mk('span','ch-c ch-k-'+kind[0]),icon=mk('i',w?'dot':null,w?null:ICONS[kind[0]]||'\u2022');
+        if(w){icon.style.background=w.colour;chip.classList.add(w.state||'idle');}
+        if(c.kind==='colour'&&COLOURS[c.label.toLowerCase()])icon.style.color=COLOURS[c.label.toLowerCase()];
+        chip.append(icon,mk('span',null,c.label));if(w&&w.doing)chip.appendChild(mk('em',null,w.doing));
+        chip.title=c.label+(w&&w.doing?' \u00b7 '+w.doing:'');
+        if(to&&c.kind==='worker'&&c.label.toLowerCase()===String(to.name).toLowerCase())chip.classList.add('to');
+        add(g,chip,'c:'+c.kind+c.label.toLowerCase());
+      });
+      groups.appendChild(g);
+    });
+    if(groups.childNodes.length)main.appendChild(groups);
+    over.appendChild(main);
+    if(to){var b=mk('button','ch-to');b.type='button';b.title=SEND_KEYS+' sends it straight to '+to.name+', without the assistant';
+      b.append(mk('span',null,'Send to '+to.name),mk('kbd',null,SEND_KEYS));
+      b.onmousedown=function(e){e.preventDefault();};b.onclick=function(){direct(to);};add(over,b,'t:'+to.id);}
     shownKeys=keys;
   }
-  placeOver();
+  fitRead();
 }
-// just above the message box (above any files waiting with it), wherever the panel has put the box
-function placeOver(){if(over&&over.anchor&&over.style.display!=='none')over.style.bottom=(root.getBoundingClientRect().bottom-over.anchor().getBoundingClientRect().top+4)+'px';}
+// at the top of the bar it has no line above it, and leaves room for the three dots
+function fitRead(){
+  if(!over||!peek)return;var bud=root.querySelector('.ch-budget');
+  over.classList.toggle('first',!open&&!replyTo&&peek.style.display==='none'&&(!bud||bud.style.display==='none'));
+}
 function clearPeek(){clearTimeout(peekT);peekT=0;model=local=null;asked='';paintOver();}
 function typing(){
   var t=input.value.trim();clearTimeout(peekT);
@@ -145,7 +210,7 @@ function send(text){
     if(st.chatBusy){toast('Wait for the assistant to finish, then send.');return;}
     if(files.some(function(a){return !a.data&&!a.err;})){toast('Still reading the files\u2026');return;}
     if(A.media===undefined){toast('The computer this canvas runs on needs a newer Asterris to take files.');return;}
-    if(A.media===false&&files.some(function(a){return a.media;})){toast((A.label||'This agent')+' can\u2019t look at photos or PDFs yet. Pick Claude Code next to the message box.');return;}
+    if(A.media===false&&files.some(function(a){return a.media;})){toast((A.label||'This agent')+' can\u2019t look at photos or PDFs yet. Pick Claude Code under the \u22ef button.');return;}
   }
   var going=files.filter(function(a){return a.data;});if(!text&&!going.length)return;
   var msg={type:'chatSend',text:text,board:(window.AsterisBoard&&AsterisBoard())||st.activeBoard};
@@ -161,7 +226,7 @@ function setOpen(o){
   open=o;root.classList.toggle('open',o);
   try{localStorage.chatOpen=o?'1':'0';}catch(e){}
   if(o)setTimeout(function(){list.scrollTop=list.scrollHeight;},230);
-  setTimeout(placeOver,260);
+  fitRead();
 }
 function build(){
   root=document.getElementById('chat');if(!root)return false;
@@ -189,14 +254,13 @@ function build(){
     else if(e.key==='Escape'&&replyTo){setReply(null);}
     else if(e.key==='Escape'&&open){setOpen(false);}};
   input.onfocus=function(){root.classList.add('focus');};input.onblur=function(){root.classList.remove('focus');};
-  var pick=mk('div','ch-pick');agSel=mk('select','ch-ag');
-  [agSel].forEach(function(x){x.onmousedown=function(e){e.stopPropagation();};x.onkeydown=function(e){e.stopPropagation();};x.onwheel=function(e){e.stopPropagation();};});
-  agSel.onchange=function(){pickSig='';post_({type:'assistantAgent',agent:agSel.value});};
-  pick.append(agSel);pickSig='';
-  // attachments: the clip button, a paste into the box, or a drop anywhere on the panel
-  var clip=mk('button','ch-clip','\ud83d\udcce'),chooser=mk('input');clip.type='button';clip.title='Attach photos or documents (you can also paste or drop them here)';
-  chooser.type='file';chooser.multiple=true;chooser.style.display='none';
-  clip.onclick=function(){chooser.click();};chooser.onchange=function(){addFiles(chooser.files);chooser.value='';};
+  // the only control beside the box: its settings
+  closeMenu();pickSig='';
+  moreBtn=mk('button','ch-more','\u22ef');moreBtn.type='button';moreBtn.title='Assistant settings';moreBtn.setAttribute('aria-label','Assistant settings');
+  moreBtn.setAttribute('aria-haspopup','menu');moreBtn.setAttribute('aria-expanded','false');moreBtn.onclick=function(){if(menu)closeMenu();else openMenu();};
+  // attachments: chosen from the menu, pasted into the box, or dropped anywhere on the panel
+  chooser=mk('input');chooser.type='file';chooser.multiple=true;chooser.style.display='none';
+  chooser.onchange=function(){addFiles(chooser.files);chooser.value='';};
   input.onpaste=function(e){
     var cd=e.clipboardData;if(!cd)return;var got=[].slice.call(cd.files||[]);if(!got.length)return;
     var txt=(cd.getData('text/plain')||'').trim();
@@ -208,18 +272,17 @@ function build(){
   root.ondragleave=function(e){if(!root.contains(e.relatedTarget))root.classList.remove('drop');};
   root.ondrop=function(e){if(!hasFiles(e))return;e.preventDefault();e.stopPropagation();root.classList.remove('drop');addFiles(e.dataTransfer.files);};
   attRow=mk('div','ch-att');files.forEach(function(a){attRow.appendChild(a.chip);});
-  over=mk('div','ch-over');over.style.display='none';shownSig='';shownKeys={};
-  row.append(pick,clip,input,chooser);
+  over=mk('div','ch-read');over.style.display='none';shownSig='';shownKeys={};
+  row.append(input,chooser);
   // now and then: what's the budget? It sets how hard workers think (core/budget.js)
   var bud=mk('div','ch-chips ch-budget');bud.style.display='none';
   bud.appendChild(mk('span',null,'What\u2019s your budget for agents right now? It sets their effort level; it can\u2019t cap tokens.'));
   [['tight','Tight'],['balanced','Balanced'],['generous','Generous'],['','Not now']].forEach(function(o){
     var b=mk('button',null,o[1]);b.onclick=function(){bud.style.display='none';bud.dataset.done='1';post_({type:'budget',choice:o[0]});};bud.appendChild(b);});
   setInterval(function(){var s=(window.AsterisState||{}).settings;if(!s||bud.dataset.done&&Date.now()-(s.budgetAskedAt||0)<60000)return;
-    bud.style.display=Date.now()-(s.budgetAskedAt||0)>=7*24*3600000?'':'none';},1000);
+    bud.style.display=Date.now()-(s.budgetAskedAt||0)>=7*24*3600000?'':'none';fitRead();},1000);
   replyRow=mk('div','ch-replying');
-  dock.append(peek,sheet,bud,replyRow,attRow,row);root.appendChild(dock);root.appendChild(over);paintReply();
-  over.anchor=function(){return attRow.offsetHeight?attRow:row;};
+  dock.append(peek,sheet,bud,replyRow,over,attRow,row,moreBtn);root.appendChild(dock);paintReply();
   // scroll up over the dock to reveal the conversation; scroll down past the end to tuck it away
   var down=0;
   dock.addEventListener('wheel',function(e){
@@ -232,7 +295,7 @@ function build(){
   setOpen(saved);lastSig='';root.classList.toggle('gone',!vis());
   return true;
 }function vis(){try{return localStorage.chatHidden!=='1';}catch(e){return true;}}
-function setVisible(v){try{localStorage.chatHidden=v?'0':'1';}catch(e){} if(root)root.classList.toggle('gone',!v); var b=document.querySelector('.rb[data-k=assistant]'); if(b)b.classList.toggle('on',v); if(v&&input)setTimeout(function(){input.focus();},60);}
+function setVisible(v){if(!v)closeMenu();try{localStorage.chatHidden=v?'0':'1';}catch(e){} if(root)root.classList.toggle('gone',!v); var b=document.querySelector('.rb[data-k=assistant]'); if(b)b.classList.toggle('on',v); if(v&&input)setTimeout(function(){input.focus();},60);}
 window.AsterisChat={visible:vis,setVisible:setVisible,toggle:function(){if(root)setOpen(!open);},
   onPeek:onPeek,
   // a message sent straight to a worker on another computer didn't arrive: back in the box, unless something new is being typed
@@ -257,6 +320,7 @@ window.AsterisChat={visible:vis,setVisible:setVisible,toggle:function(){if(root)
     var pk=busy?'thinking\u2026':(lastA?String(lastA.text).replace(/\\s+/g,' ').slice(0,220):'');
     peek.textContent=pk;peek.classList.toggle('busy',busy);peek.style.display=(!open&&pk)?'':'none';
     chipBox.style.display=msgs.length>2?'none':'';
+    if(local||model)paintOver();else fitRead(); // a mentioned worker's state shows as it changes
     if(busy&&list.scrollHeight-list.scrollTop-list.clientHeight<40)list.scrollTop=list.scrollHeight;
   }catch(e){if(window.console)console.error('chat',e);}
 }};

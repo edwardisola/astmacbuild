@@ -98,6 +98,7 @@ function settingsCard(root) {
   var card = mk('section', 'st-card'); card.appendChild(mk('h3', null, 'Help'));
   var r1 = mk('div', 'st-row'), l1 = mk('div', 'st-l'); l1.append(mk('b', null, 'Show help'), mk('span', 'dim', 'The first-run tour and the animated previews that appear when you rest the pointer on a button in the left bar. Off: no popups at all.'));
   var sw = mk('label', 'st-switch'), i = mk('input'); i.type = 'checkbox'; i.checked = enabled();
+  setTimeout(function () { i.checked = enabled(); }, 0); // the page is built just before the settings reach the rest of the window
   i.onchange = function () { var v = { showHelp: i.checked }; post_({ type: 'settings', value: v }); var s = st(); if (s) s.showHelp = i.checked; if (!i.checked && going) end(false); };
   sw.append(i, mk('span', 'st-knob')); r1.append(l1, sw); card.appendChild(r1);
   var r2 = mk('div', 'st-row'), l2 = mk('div', 'st-l'); l2.append(mk('b', null, 'Replay the tour'), mk('span', 'dim', 'Walk through the getting-started popups again.'));

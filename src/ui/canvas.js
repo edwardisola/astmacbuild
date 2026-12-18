@@ -1,7 +1,7 @@
 (function(){
 'use strict';
 var PAL=['var(--accent)','var(--ok)','var(--warn)','var(--bad)','#60a5fa','#c084fc','#2dd4bf','#f472b6'];
-var ICON={instruct:'✦',chart:'▓',figure:'▣',browser:'◎',note:'✎',file:'▤',data:'▦',group:'⬚',activity:'◷',github:'⎇',diff:'±',folder:'🗀',notify:'🔔'};
+var ICON={instruct:'✦',chart:'▓',figure:'▣',browser:'◎',note:'✎',file:'▤',data:'▦',group:'⬚',canvas:'⧉',activity:'◷',github:'⎇',diff:'±',folder:'🗀',notify:'🔔'};
 var NS='http://www.w3.org/2000/svg';
 var cards={};        // id -> {root,body,head,title,bind,sig,bodySig,el}
 var local={};        // id -> element (latest known)
@@ -197,7 +197,9 @@ function makeCard(el){
     gt.onclick=function(){var e=local[el.id];if(!e)return;var v=!(e.config&&e.config.collapsed);e.config=Object.assign({},e.config,{collapsed:v});upsert(e);geom(c,e);c.pnSig='';paintBody(c,e);
       if(window.AsterisNodes&&AsterisNodes.setCollapsed)AsterisNodes.setCollapsed(e.id,v);};}
   var id=el.id;
-  title.onchange=function(){var e=local[id];if(e){e.title=title.value;upsert(e);}};
+  if(el.config&&el.config.from)ico.title='Added by '+el.config.from.name+' from another canvas';
+  // a canvas node is named after the canvas it shows: renaming the node renames that canvas
+  title.onchange=function(){var e=local[id];if(!e)return;if(e.kind==='canvas'){if(title.value.trim())post_({type:'boardRename',id:(e.config||{}).board,name:title.value});return;}e.title=title.value;upsert(e);};
   title.onkeydown=function(e){e.stopPropagation();if(e.key==='Enter')title.blur();};
   bind.onchange=function(){var e=local[id];if(e){e.workerId=bind.value||null;upsert(e);}};
   del.onclick=function(){post_({type:'elementDelete',id:id});delete local[id];holdUntil[id]=0;removeCard(id);};
@@ -249,7 +251,8 @@ function syncCards(list,force){
     }else local[raw.id]=el=clone(raw);
     var c=cards[el.id]||makeCard(el);c.el=el;
     geom(c,el);
-    if(document.activeElement!==c.title&&c.title.value!==(el.title||''))c.title.value=el.title||'';
+    var name=el.kind==='canvas'&&window.AsterisNest?AsterisNest.title(el):el.title||'';
+    if(document.activeElement!==c.title&&c.title.value!==name)c.title.value=name;
     fillBind(c,el);
     paintBody(c,el);
   });
@@ -314,6 +317,7 @@ function paintBody(c,el){
   if(el.kind==='file'&&window.AsterisDocs){window.AsterisDocs.paint(c,el);return;}
   if(el.kind==='instruct'&&window.AsterisInstruct){AsterisInstruct.paint(c,el);return;}
   if(window.AsterisPanels&&AsterisPanels.has(el.kind)){AsterisPanels.paint(c,el);return;}
+  if(el.kind==='canvas'&&window.AsterisNest){AsterisNest.paint(c,el);return;} // a nested canvas (nest.js)
   var k=el.kind,sig;
   if(k==='browser'){
     if(!c.bodySig){buildBrowser(c,el);c.bodySig='b';}

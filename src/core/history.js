@@ -41,7 +41,16 @@ class History {
   step(from, to, verb) {
     const e = from.pop(); if (!e) return verb === 'Undid' ? 'Nothing to undo' : 'Nothing to redo';
     to.push({ label: e.label, state: this.snap() }); this.last = null;
-    this.restore(e.state); return verb + ': ' + e.label;
+    const had = this.core.boards.map((b) => b.id);
+    this.restore(e.state);
+    // a canvas this step takes away (undoing "New canvas" or "Insert canvas") is deleted for the account too, or the next
+    // sync would bring it straight back; one it brings back runs on this computer again, so it is saved again
+    const h = this.core.handoff;
+    if (h) {
+      for (const id of had) if (!this.core.boards.some((b) => b.id === id) && h.isMine(id)) { this.core.canvasSync.onBoardDelete(id); h.onBoardDelete(id); }
+      for (const b of this.core.boards) if (!had.includes(b.id) && !h.hosts[b.id]) { h.onBoardCreate(b.id); h.gain(b.id); }
+    }
+    return verb + ': ' + e.label;
   }
   restore(s) {
     const c = this.core; this.restoring = true;
@@ -51,6 +60,7 @@ class History {
       c.elements = s.elements.map((e) => { const cur = now.get(e.id); if (cur && (e.kind === 'figure' || e.kind === 'chart' || e.kind === 'file')) e.data = cur.data; return e; });
       c.links = (s.links || []).map((l) => ({ ...l, kind: 'colleague' })); c.boards = s.boards.length ? s.boards : c.boards;
       if (!c.boards.some((b) => b.id === c.activeBoard)) c.activeBoard = c.boards[0].id;
+      delete c.boards.find((b) => b.id === c.activeBoard).closed; // the canvas on screen keeps its tab
       // workers: close ones that didn't exist, bring back closed ones (their conversation resumes), restore layout of the rest
       const want = new Map(s.workers.map((m) => [m.id, m]));
       for (const w of [...c.workers]) if (!want.has(w.m.id)) { w.stop(); c.workers = c.workers.filter((x) => x !== w); }

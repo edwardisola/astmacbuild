@@ -144,7 +144,7 @@ function settingsCard(root) {
   var b = mk('button', 'su-btn', 'Run setup again'); b.type = 'button'; b.onclick = function () { open(true); };
   head.append(l, b); card.appendChild(head);
   var listEl = mk('div', 'su-mini'); card.appendChild(listEl);
-  // which agent CLI answers the canvas assistant (same choice as the picker in the assistant bar)
+  // which agent CLI answers the canvas assistant (same choice as under the assistant bar's three dots)
   var ar = mk('div', 'st-row'), al = mk('div', 'st-l'), asel = mk('div', 'su-advin');
   al.append(mk('b', null, 'Canvas assistant'), mk('span', 'dim', 'Which agent answers the assistant bar, and how it signs in.'));
   var aAg = mk('select', 'st-in'), aAu = mk('select', 'st-in');

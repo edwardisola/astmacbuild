@@ -22,7 +22,7 @@ const FILE_DIRECT = 25 << 20, FILE_RELAYED = 3 << 20; // bytes: files fetched fr
 
 const set = (s) => Object.fromEntries(s.split(' ').map((k) => [k, 1]));
 // what another computer may do to a canvas. Never settings, API keys, sign-in, installs or anything else about the host.
-const FORWARD = set('send choose input restart sendNow chatOlder attach setTermView termAttach termResize setAgent closeWorker rename newWorker setColor setStyle moveWorker link unlink setView elementUpsert elementDelete targetToggle folderMode folderPath listDir folderLs explorerFolderNode codeOpen codeSave codeReload codeText diffGet diffSnapshot gitRefresh instructSet figureFreeze dropFiles chatSend undo redo boardRename boardDelete folderStatsReset outsideReset moveToBoard notifyReply notifyRead chatPeek chatDirect');
+const FORWARD = set('send choose input restart sendNow chatOlder attach setTermView termAttach termResize setAgent closeWorker rename newWorker setColor setStyle moveWorker link unlink setView elementUpsert elementDelete targetToggle folderMode folderPath listDir folderLs explorerFolderNode codeOpen codeSave codeReload codeText diffGet diffSnapshot gitRefresh instructSet figureFreeze dropFiles chatSend undo redo boardRename boardDelete folderStatsReset outsideReset moveToBoard notifyReply notifyRead chatPeek chatDirect canvasInsert');
 const NO_ACK = set('chatPeek input termResize termAttach codeText folderStatsReset outsideReset'); // frequent, and harmless to lose
 const REPLIES = set('chatPeek toast chatOlder attached dirList folderLs diffData codeSaved codeDisk codeFocus term termSnap'); // what a host may send back to a window
 
@@ -365,7 +365,7 @@ class Remote {
     if (r.type === 'boardRename' || r.type === 'boardDelete') return r.id;
     if (r.type === 'elementUpsert') return (r.element && (r.element.boardId || this.idBoard(r.element.id))) || active;
     if (r.type === 'moveToBoard') return this.idBoard(String((r.ids || [])[0] || '').slice(2)) || active;
-    if (r.type === 'chatSend' || r.type === 'chatPeek' || r.type === 'chatDirect' || r.type === 'notifyReply' && r.board || r.type === 'dropFiles' || r.type === 'codeOpen' || r.type === 'explorerFolderNode') return r.board || active;
+    if (r.type === 'chatSend' || r.type === 'chatPeek' || r.type === 'chatDirect' || r.type === 'notifyReply' && r.board || r.type === 'dropFiles' || r.type === 'codeOpen' || r.type === 'explorerFolderNode' || r.type === 'canvasInsert') return r.board || active;
     if (r.type === 'newWorker' || r.type === 'undo' || r.type === 'redo' || r.type === 'listDir') return active;
     return this.idBoard(r.id || r.from || r.folder) || active;
   }
