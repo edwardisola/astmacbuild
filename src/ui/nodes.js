@@ -31,7 +31,7 @@
         var t = document.elementFromPoint(e.clientX, e.clientY), n = t && t.closest && t.closest('.nd'), cd = t && t.closest && t.closest('.cv-card');
         var from = conn.id, kind = conn.kind; conn = null;
         var kOf = function (id) { var x = lastS && (lastS.elements || []).filter(function (q) { return q.id === id; })[0]; return x ? x.kind : ''; };
-        var multi = function (id) { var k = kOf(id); return k === 'activity' || k === 'github' || k === 'diff' || k === 'folder' || k === 'instruct' || k === 'notify' || k === 'canvas'; };
+        var multi = function (id) { var k = kOf(id); return k === 'activity' || k === 'github' || k === 'diff' || k === 'folder' || k === 'instruct' || k === 'notify' || k === 'canvas' || k === 'clock'; };
         // GitHub / code-changes (diff) cards connect to folder nodes only
         var folderOnly = function (id) { var k = kOf(id); return k === 'github' || k === 'diff' || k === 'code'; };
         var foTip = function (id) { if (window.AsterisToast) AsterisToast((kOf(id) === 'github' ? 'GitHub cards' : kOf(id) === 'code' ? 'Code windows' : 'Code changes cards') + ' connect to folder nodes only'); };
@@ -513,18 +513,31 @@
         ta.parentNode.insertBefore(wrap, ta); wrap.appendChild(back); wrap.appendChild(ta);
         // colours come from theme variables (not a one-off snapshot) so switching theme recolours typed text
         wrap.style.flex = '1'; wrap.style.minWidth = '0'; wrap.style.background = 'var(--term)'; wrap.style.border = cs.borderTopWidth + ' ' + cs.borderTopStyle + ' var(--line)';
-        ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'].forEach(function (k) { back.style[k] = cs[k]; });
         back.style.color = 'var(--text)';
         ta.style.background = 'transparent'; ta.style.border = '0'; ta.style.color = 'transparent'; ta.style.caretColor = 'var(--text)'; ta.style.width = '100%'; ta.style.position = 'relative';
         ta.addEventListener('scroll', function () { back.scrollTop = ta.scrollTop; });
         setInterval(function () { if (ta.value !== lastVal) paint(); }, 250);
+        // full screen and a narrower window give the box another font, padding or width: follow without waiting to be typed in
+        if (window.ResizeObserver) {
+          var wide = ta.clientWidth;
+          new ResizeObserver(function () { requestAnimationFrame(function () {
+            if (!ta.clientWidth) return; // not on screen
+            if (wide !== ta.clientWidth) { wide = ta.clientWidth; ta.style.height = ''; if (ta.value) { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; } } // lines break elsewhere now
+            paint();
+          }); }).observe(ta);
+        }
         paint();
         if (hadFocus) { ta.focus(); try { ta.setSelectionRange(selS, selE); } catch (e) { } } // moving the textarea into the wrapper drops focus
       }
       function clearHl() { document.querySelectorAll('.mn-sel,.mn-ref').forEach(function (n) { n.classList.remove('mn-sel', 'mn-ref'); }); }
       function cardOf(e) { return e && document.querySelector('.cv-card[data-id="' + e.id + '"]'); }
+      // what you read is this copy behind the see-through textarea, so it takes the textarea's measure each time it is drawn
+      function fit() {
+        var cs = getComputedStyle(ta);
+        ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'].forEach(function (k) { if (back.style[k] !== cs[k]) back.style[k] = cs[k]; });
+      }
       function paint() {
-        ensureWrap(); if (!back) return;
+        ensureWrap(); if (!back) return; fit();
         var v = ta.value; lastVal = v; var list = getList() || [], c = pop ? ctx() : null, html = '', last = 0, m, rx = /@"[^"]+"|@[^\s"@]+/g, refs = {};
         while ((m = rx.exec(v))) {
           var tok = m[0], name = norm(tok.replace(/^@"?/, '').replace(/"$/, '')), hit = list.filter(function (e) { return norm(e.title || e.kind) === name; })[0];
@@ -569,7 +582,8 @@
         ta.value = ta.value.slice(0, start) + ins + ta.value.slice(ta.selectionStart);
         ta.selectionStart = ta.selectionEnd = start + ins.length; close(); ta.dispatchEvent(new Event('input'));
       }
-      ta.addEventListener('focus', ensureWrap);
+      ta.addEventListener('focus', function () { paint(); });
+      ta.addEventListener('keyup', function () { if (ta.value !== lastVal) paint(); }); // Enter clears the box without an input event
       var wt = setInterval(function () { if (wrap) clearInterval(wt); else if (ta.parentNode && ta.isConnected) ensureWrap(); }, 200);
       ta.addEventListener('keydown', function (e) {
         if (!pop) return;
@@ -686,7 +700,7 @@
       if (!ta.value.trim() && !(nd && nd.att && nd.att.length)) { if (nd && nd.voice) voice('send'); else ta.blur(); return; }
       sendIt();
     };
-    ta.oninput = function () { ta.style.height = 'auto'; ta.style.height = Math.min(90, ta.scrollHeight) + 'px'; };
+    ta.oninput = function () { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; }; // CSS max-height caps it (taller in full screen)
     go.onclick = function () { var nd = nodes[id]; if (nd && nd.voice && !ta.value.trim()) voice('send'); else sendIt(); }; inRow.append(ta, mic, go);
     var h = mk('div', 'nd-hidden-handle');
     var rs = mk('div', 'nd-rs'); rs.title = 'Resize';
@@ -927,7 +941,7 @@
         var rt = route(a, b); mark((isW ? 'w:' : 'e:') + tid, rt.sa); mark('e:' + el.id, rt.sb);
         var ro = el.kind === 'folder' && ((el.config.modes || {})[tid] === 'r');
         var line = sv('path', { d: rt.d, class: 'nd-link watch k-' + el.kind + (ro ? ' ro' : '') });
-        addLink(line, rt.d, function () { toggleTarget(el.id, tid); }, el.kind === 'folder' ? (ro ? 'can read ' : 'can read & write ') + (el.title || 'this folder') + ' (click to remove access)' : (el.kind === 'canvas' ? 'can see and use ' + (el.title || 'this canvas') + ' (click to remove access)' : el.kind === 'instruct' ? (el.title || 'Instructions') + ' apply to this ' : el.kind === 'code' ? 'Code window saves into ' : el.kind === 'github' ? 'GitHub watches ' : el.kind === 'diff' ? 'Diff watches ' : 'Activity watches ') + (el.kind === 'canvas' ? '' : isW ? 'worker' : el.kind === 'code' || el.kind === 'github' || el.kind === 'diff' ? 'folder' : 'group'));
+        addLink(line, rt.d, function () { toggleTarget(el.id, tid); }, el.kind === 'folder' ? (ro ? 'can read ' : 'can read & write ') + (el.title || 'this folder') + ' (click to remove access)' : (el.kind === 'canvas' ? 'can see and use ' + (el.title || 'this canvas') + ' (click to remove access)' : el.kind === 'instruct' ? (el.title || 'Instructions') + ' apply to this ' : el.kind === 'clock' ? 'Clock goes off for this ' : el.kind === 'code' ? 'Code window saves into ' : el.kind === 'github' ? 'GitHub watches ' : el.kind === 'diff' ? 'Diff watches ' : 'Activity watches ') + (el.kind === 'canvas' ? '' : isW ? 'worker' : el.kind === 'code' || el.kind === 'github' || el.kind === 'diff' ? 'folder' : 'group'));
       });
     });
     applyUsed(used); tipCheck(); // the line under the mouse may have just been replaced

@@ -10,7 +10,7 @@
   function find(id) { var l = workers(); for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i]; return null; }
   function nodeOf(id) { return document.querySelector('.cv-view .nd[data-id="' + id + '"]'); }
   // cards open the same way: the card's body is moved in (so it keeps updating) and the list shows the cards of that kind
-  var NAMES = { figure: 'Figures', browser: 'Browsers', note: 'Notes', data: 'Tables', file: 'Files', code: 'Code', instruct: 'Instructions', notify: 'Notifications', activity: 'Activity', github: 'GitHub', diff: 'Changes', folder: 'Folders', canvas: 'Canvases' };
+  var NAMES = { figure: 'Figures', browser: 'Browsers', note: 'Notes', data: 'Tables', file: 'Files', code: 'Code', instruct: 'Instructions', notify: 'Notifications', activity: 'Activity', github: 'GitHub', diff: 'Changes', folder: 'Folders', canvas: 'Canvases', clock: 'Clocks' };
   function kindOf(e) { return e.kind === 'chart' ? 'figure' : e.kind; }
   function elements() { return (window.AsterisState || {}).elements || []; }
   function elFind(id) { var l = elements(); for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i]; return null; }
@@ -60,20 +60,24 @@
     if (!root) build();
     var ph = document.createComment('fs'); n.parentNode.insertBefore(ph, n);
     cur = { id: id, n: n, fig: fig, ph: ph, css: n.style.cssText, off: n.classList.contains('off') };
-    var back = scrolls(n); n.classList.remove('off'); if (fig) n.classList.add('fs-card', 'k-' + kindOf(el)); else n.classList.add('fs-node');
+    var back = scrolls(n, true); n.classList.remove('off'); if (fig) n.classList.add('fs-card', 'k-' + kindOf(el)); else n.classList.add('fs-node');
     if (fig) cur.kind = 'k-' + kindOf(el);
     n.style.cssText = 'position:relative;left:0;top:0;width:100%;height:100%;flex:1;transform:none;border-radius:0;margin:0;max-width:none;max-height:none';
-    root.querySelector('.fs-main').appendChild(n); back();
+    // shown before the card goes in: a scroll position can't be set on a box that isn't displayed
     root.style.display = ''; root.classList.remove('fs-out'); root.querySelector('.fs-side').dataset.sig = '';
     document.body.classList.add('fs-open');
+    root.querySelector('.fs-main').appendChild(n); back();
     paint(); clearInterval(timer); timer = setInterval(paint, 400);
     window.dispatchEvent(new Event('resize')); // the terminal refits to its new size
     if (!fig && window.AsterisNodes && AsterisNodes.wake) AsterisNodes.wake(id);
+    // a long draft re-sizes the message box for its new column a frame later: still end on the latest after that
+    requestAnimationFrame(function () { requestAnimationFrame(function () { if (cur && cur.n === n) back(); }); });
     return true;
   }
-  // moving a card in the page throws away its scroll positions: remember where each scrolled box was (the end stays the end)
-  function scrolls(n) {
-    var list = [].map.call(n.querySelectorAll('.nd-chat,.nd-out'), function (b) { return { b: b, end: b.scrollHeight - b.scrollTop - b.clientHeight < 30, top: b.scrollTop }; });
+  // moving a card in the page throws away its scroll positions: remember where each scrolled box was (the end stays the end).
+  // `latest` (opening full screen): go to the end wherever the card was, so it always opens on the latest
+  function scrolls(n, latest) {
+    var list = [].map.call(n.querySelectorAll('.nd-chat,.nd-out'), function (b) { return { b: b, end: latest || b.scrollHeight - b.scrollTop - b.clientHeight < 30, top: b.scrollTop }; });
     return function () { list.forEach(function (x) { x.b.scrollTop = x.end ? x.b.scrollHeight : x.top; }); };
   }
   function restore() {

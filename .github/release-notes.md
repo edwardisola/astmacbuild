@@ -1,5 +1,7 @@
 Asterris for macOS.
 
+New in 0.2.20: a canvas Clock tool, a two-way Assistant with Away, Busy and Work modes, and fixes to full screen and input boxes.
+
 New in 0.2.19: canvases inside canvases, a simpler assistant bar and search in Settings.
 
 Also new since 0.2.14:

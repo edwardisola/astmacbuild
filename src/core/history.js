@@ -58,6 +58,8 @@ class History {
       // cards: take the snapshot, but keep the newest agent-written contents of cards that still exist
       const now = new Map(c.elements.map((e) => [e.id, e]));
       c.elements = s.elements.map((e) => { const cur = now.get(e.id); if (cur && (e.kind === 'figure' || e.kind === 'chart' || e.kind === 'file')) e.data = cur.data; return e; });
+      // a clock's countdown is never undone (that could set it off twice); one brought back by undo comes back stopped
+      for (const e of c.elements) if (e.kind === 'clock') { const cur = now.get(e.id), t = (e.config && e.config.targets) || []; e.config = cur ? { ...cur.config, targets: t } : { ...e.config, endsAt: 0, pending: [] }; }
       c.links = (s.links || []).map((l) => ({ ...l, kind: 'colleague' })); c.boards = s.boards.length ? s.boards : c.boards;
       if (!c.boards.some((b) => b.id === c.activeBoard)) c.activeBoard = c.boards[0].id;
       delete c.boards.find((b) => b.id === c.activeBoard).closed; // the canvas on screen keeps its tab

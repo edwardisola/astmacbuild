@@ -21,6 +21,7 @@ const { CloudNotify } = require('./cloudnotify'); // notifications on the phone,
 const { Notify } = require('./notify'); // the Notifications card: who may ping the user, and the checks they run
 const { mergeStyle } = require('./style');
 const { Instruct } = require('./instruct'); // user instruct cards: context + model/effort for connected workers
+const { Clock } = require('./clock'); // clock cards: after a set time, connected workers redo their last task
 const { Importer } = require('./importer');
 const agychat = require('./agychat'); // Antigravity CLI transcripts, for the chat view
 const { Handoff } = require('./handoff'); // which computer runs each canvas; handoff notes, transcripts and takeover
@@ -53,7 +54,7 @@ const inside = (child, parent) => { const c = normP(child), p = normP(parent).re
 const unsafeFolder = (p) => inside(ROOT, p);
 // a path as Claude Code permission rules want it: //c/Users/x on Windows, //Users/x on macOS
 const rulePath = (p) => '/' + path.resolve(p).replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
-const DEF_SETTINGS = { assistantReadAlong: true, tabSizePct: 100, titleSizePct: 100, minimiseSizePct: 100, claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : D.userShell(),
+const DEF_SETTINGS = { assistantMode: 'busy', assistantReadAlong: true, tabSizePct: 100, titleSizePct: 100, minimiseSizePct: 100, claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : D.userShell(),
   defaultFolder: os.homedir(), defaultCols: 110, defaultRows: 34, sendIntroPrompt: true, autoReprompt: true, autoTrustFolders: true, restoreLastCanvas: true, autoStartWorker: true, theme: 'dark', showHelp: true, tourDone: false, lowEffortMessages: false, lowEffortOffApplied: true,
   autoSelfReview: false, selfReviewEveryTurns: 6, maxAutoPromptsPerHour: 30,
   enabledAgents: null, agentsSetupDone: false,
@@ -250,7 +251,7 @@ class Worker {
     if (this.state === 'Idle' && this.queue.length && now - (this.lastUser || 0) > 1500 && !(this.voiceUntil > now) && !this.effortBusy && !(this.sysLow && !this.isSystem(this.queue[0]))) {
       const head = this.queue[0]; // lowering is tried once per message: whatever comes of it, the message is then sent
       if (!head.lowTried && this.wantLow(head)) { head.lowTried = true; this.lowEffort('low'); return; }
-      const q = this.queue.shift(); this.sendPrompt(q.text); this.core.hub.onSent(this, q); this.state = 'Busy';
+      const q = this.queue.shift(); this.sendPrompt(q.text); this.core.hub.onSent(this, q); if (q.clock) this.core.clock.sent(this, q); this.state = 'Busy';
       if ((q.kind === 'intro' || q.intro) && this.core.settings.autoIntro !== false) { this.introducing = now; if (q.kind === 'intro') this.introUntil = now + 120000; } // introductions run by themselves (UI shows an overlay)
     }
     this.introTick(now, t);
@@ -340,7 +341,7 @@ class Worker {
 class Core {
   constructor() {
     this.settings = { ...DEF_SETTINGS }; this.workers = []; this.links = []; this.elements = []; const first = uid().slice(0, 8); this.boards = [{ id: first, name: 'Canvas 1', x: 0, y: 0, z: 1 }];
-    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.notify = new Notify(this, (title, body, id, from) => this.emit({ type: 'ping', title, body, id, ...from })); this.cloudNotify = new CloudNotify(this, ROOT); this.importer = new Importer(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.canvases = new Canvases(this); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
+    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.clock = new Clock(this); this.notify = new Notify(this, (title, body, id, from) => this.emit({ type: 'ping', title, body, id, ...from })); this.cloudNotify = new CloudNotify(this, ROOT); this.importer = new Importer(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.canvases = new Canvases(this); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
     this.load(); this.handoff = new Handoff(this, ROOT); this.remote = new Remote(this, ROOT); this.canvasSync = new CanvasSync(this, ROOT); this.rescanAgents();
     // Start workers once PATH matches the user's terminal (apps opened from the macOS Dock don't get it); never wait more than a few seconds.
     const go = () => {
@@ -755,7 +756,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     const now = Date.now(); this.budget = Math.min(8, (this.budgetAt ? this.budget : 8) + (now - (this.budgetAt || now)) / 100); this.budgetAt = now;
     if (this.budget < 1) { if (!this.later) this.later = setTimeout(() => { this.later = null; this.tick(); }, 100); return; }
     this.syncLinked();
-    this.workers.forEach((w) => w.updateState()); this.checkAccess(); this.pollFigures(); this.canvases.poll(); this.telemetry.poll(); this.instruct.poll(); this.notify.tick(); this.cloudNotify.tick(); this.hub.afterTick(); this.hub.pollOutbox(); this.hub.pollGit(); this.hub.pollEmbeds(); this.hub.pollWatches(); this.refreshRepos(); this.handoff.tick(); this.canvasSync.tick(); this.remote.tick();
+    this.workers.forEach((w) => w.updateState()); this.checkAccess(); this.pollFigures(); this.canvases.poll(); this.telemetry.poll(); this.instruct.poll(); this.clock.tick(); this.notify.tick(); this.assistant.tick(); this.cloudNotify.tick(); this.hub.afterTick(); this.hub.pollOutbox(); this.hub.pollGit(); this.hub.pollEmbeds(); this.hub.pollWatches(); this.refreshRepos(); this.handoff.tick(); this.canvasSync.tick(); this.remote.tick();
     const sel = this.find(this.selected) || this.workers[0]; if (sel) this.selected = sel.m.id;
     const screen = sel ? sel.screenText() : '';
     const s = { detail: this.detail, summary: '', summarizing: false, selected: this.selected, boards: this.boards, activeBoard: this.activeBoard, theme: this.settings.theme, savedCalls: 0,
@@ -792,6 +793,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     if (this.renderWatch.handle(r)) return; // a worker's card rendered blank: re-prompt that worker
     if (this.code.handle(r)) return; // code editor nodes: open / save / reload
     { const mr = this.importer.handle(r); if (mr) { if (mr === 'save') { this.save(); this.tick(); } return; } } // notes from another tool (UI only)
+    if (this.clock.handle(r)) { this.tick(); return; } // a clock card's start / stop / time (UI only)
     { const ir = this.instruct.handle(r); if (ir) { if (ir === 'save') { this.save(); this.tick(); } return; } } // instruct card edits (UI only)
     { const cr = this.cards.handle(r); if (cr) { if (cr === 'save') { this.save(); this.tick(); } return; } } // file drops, figure freeze, open/reveal
     if (r.type === 'chatOlder') { // the chat was scrolled to the top: send the turns before `before` (UI only)
@@ -929,6 +931,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
           if (!(e = this.canvases.upsert(prev, e))) break; // a canvas node that would make a loop
           // a Notifications card's messages, checks and connections belong to the app, not the window
           if (e.kind === 'notify') e.config = prev ? prev.config : { targets: [] };
+          if (e.kind === 'clock') e.config = prev ? prev.config : { targets: [] }; // its countdown and connections too
           if (i >= 0) this.elements[i] = e; else this.elements.push(e);
           if (e.workerId && (!prev || prev.workerId !== e.workerId)) this.hub.onBind(e); // tell the worker it now feeds this card
         }

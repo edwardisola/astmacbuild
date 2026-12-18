@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path'), https = require('https');
 const { execFile } = require('child_process');
 const { Diffs } = require('./diffs');
 
-const MULTI = ['activity', 'github', 'diff', 'folder', 'instruct', 'code', 'notify', 'canvas']; // element kinds that link to many groups/workers
+const MULTI = ['activity', 'github', 'diff', 'folder', 'instruct', 'code', 'notify', 'canvas', 'clock']; // element kinds that link to many groups/workers
 const MAX_EVENTS = 400;
 
 function plain(t) { return String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim(); }
@@ -140,7 +140,14 @@ class Hub {
         if (this.core.notify.handle(w, o)) { this.core.save(); if (!(o.text || o.message)) continue; }
         if (o.style) { this.restyle(w, o); continue; }
         const text = String(o.text || o.message || '').trim(); if (!text) continue;
-        const names = [].concat(o.to || []).map((x) => String(x).trim().toLowerCase());
+        let names = [].concat(o.to || []).map((x) => String(x).trim().toLowerCase());
+        // {"to":"Assistant"}: ask the canvas assistant; its answer is queued back to this worker. A worker of that name wins.
+        if (names.includes('assistant') && !this.core.workers.some((x) => x !== w && x.m.name.toLowerCase() === 'assistant')) {
+          names = names.filter((n) => n !== 'assistant');
+          if (this.core.assistant.escalate) { this.ev(w, 'msg', text, { to: ['Assistant'], toIds: [] }); this.core.assistant.escalate(w, text); }
+          else w.queue.push({ kind: 'note', text: '[Asterris] Your message to the Assistant was not delivered: it cannot take questions from workers in this version.' });
+          if (!names.length) continue;
+        }
         // Guardrail: a worker can only message workers it is linked to or grouped with (or one the user @mentioned to it recently),
         // those on a canvas nested on its own that it is linked to, and whoever wrote to it through such a link (canvases.js).
         const peers = this.peersOf(w), open = this.core.settings.connectedOnlyMessages === false, cv = this.core.canvases;
@@ -266,6 +273,8 @@ class Hub {
     const peers = this.peersOf(w).map((p) => p.m.name), grp = this.groupOf(w).map((g) => g.title || 'Group');
     return `\nIf a browser card is linked to you (kind "browser" in index.json), write {"url":"..."} to <its id>.json to change what it shows, and {"reload":true} to refresh it after you rebuild or change anything it displays.` +
       `\nTo message another worker, write a JSON file into ${path.join(w.busDir, 'outbox')}: {"to":"<worker name>" (or "all" for everyone you're connected to),"text":"..."}. You can only message workers the user has connected you to; messages to anyone else are blocked. Write these files with your file-writing tool, not shell commands. Don't send greetings or introductions; message other workers only when you have something for them. Messages to you arrive as prompts starting with [Asterris] Message from.` +
+      `\nThe canvas Assistant is always reachable, connected or not: write {"to":"Assistant","text":"..."} to the outbox when you are stuck or need something outside your task or access. Say what you need and what you already tried; its answer arrives as a prompt.` +
+      `\nA prompt starting with [Asterris · Clock] is a timer the user set: do your previous task again, or ask the Assistant what to do if you have none.` +
       `\nOnly when the user asks you to change how something looks: write {"target":"me","style":{"color":"blue","fill":"#334455","border":"dashed"}} to the outbox (target: "me", a connected worker's name or your group's name; also "text", "borderWidth", and {"reset":true}).` +
       (grp.length ? ` You are in group: ${grp.join(', ')}.` : '') + (peers.length ? ` You can message: ${peers.join(', ')}.` : '');
   }
@@ -348,6 +357,7 @@ class Hub {
       if (el.kind === 'code' && r.add !== false && !(el.config.targets || []).includes(r.target)) el.config.targets = []; // a code window saves into one folder: the newest link replaces the old
       el.config = el.config || {}; const t = el.config.targets = el.config.targets || [];
       if (el.kind === 'notify' && r.add !== false && !t.includes(r.target) && !this.core.find(r.target)) { this.core.toast('Notifications connect to workers only.'); return true; }
+      if (el.kind === 'clock' && r.add !== false && !t.includes(r.target) && !this.core.find(r.target)) { this.core.toast('A clock connects to workers only.'); return true; }
       if (el.kind === 'canvas' && r.add !== false && !t.includes(r.target) && !this.core.find(r.target) && !this.core.elements.some((e) => e.id === r.target && e.kind === 'group')) { this.core.toast('A canvas node connects to workers and group boxes.'); return true; }
       const i = t.indexOf(r.target); if (i >= 0 && !r.add) t.splice(i, 1); else if (i < 0) t.push(r.target);
       if (el.kind === 'folder') { const md = el.config.modes = el.config.modes || {}; if (t.includes(r.target)) md[r.target] = md[r.target] || 'rw'; else delete md[r.target]; }

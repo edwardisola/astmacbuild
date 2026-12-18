@@ -85,7 +85,7 @@
 
 /* conversation: a centred, readable column */
 .fs .fs-node .nd-chat{
-  flex:1;min-height:0;gap:14px;scroll-behavior:smooth;scrollbar-width:thin;
+  flex:1;min-height:0;gap:14px;scrollbar-width:thin; /* no smooth scrolling: the jump to the latest message has to be instant */
   padding:28px max(24px,calc((100% - var(--fs-col)) / 2)) 16px;background:var(--term);
 }
 .fs .fs-node .nd-chat .nc-msg{font-size:14px;line-height:1.6;max-width:min(88%,calc(var(--fs-col) * .92))}
@@ -123,4 +123,4 @@
   .fs .fs-node .nd-chat{padding:16px 12px 12px}
   .fs .fs-node .nd-in,.fs .fs-node .nd-dlg,.fs .fs-node .nd-att{width:calc(100% - 20px)}
 }
-@media (prefers-reduced-motion:reduce){.fs,.fs.fs-out{animation:none}.fs .fs-state::before,.fs .fs-item.busy .fs-dot{animation:none}.fs .fs-node .nd-chat{scroll-behavior:auto}}
+@media (prefers-reduced-motion:reduce){.fs,.fs.fs-out{animation:none}.fs .fs-state::before,.fs .fs-item.busy .fs-dot{animation:none}}

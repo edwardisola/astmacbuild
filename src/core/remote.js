@@ -22,7 +22,7 @@ const FILE_DIRECT = 25 << 20, FILE_RELAYED = 3 << 20; // bytes: files fetched fr
 
 const set = (s) => Object.fromEntries(s.split(' ').map((k) => [k, 1]));
 // what another computer may do to a canvas. Never settings, API keys, sign-in, installs or anything else about the host.
-const FORWARD = set('send choose input restart sendNow chatOlder attach setTermView termAttach termResize setAgent closeWorker rename newWorker setColor setStyle moveWorker link unlink setView elementUpsert elementDelete targetToggle folderMode folderPath listDir folderLs explorerFolderNode codeOpen codeSave codeReload codeText diffGet diffSnapshot gitRefresh instructSet figureFreeze dropFiles chatSend undo redo boardRename boardDelete folderStatsReset outsideReset moveToBoard notifyReply notifyRead chatPeek chatDirect canvasInsert');
+const FORWARD = set('send choose input restart sendNow chatOlder attach setTermView termAttach termResize setAgent closeWorker rename newWorker setColor setStyle moveWorker link unlink setView elementUpsert elementDelete targetToggle folderMode folderPath listDir folderLs explorerFolderNode codeOpen codeSave codeReload codeText diffGet diffSnapshot gitRefresh instructSet figureFreeze dropFiles chatSend undo redo boardRename boardDelete folderStatsReset outsideReset moveToBoard notifyReply notifyRead chatPeek chatDirect canvasInsert clock assistantMode');
 const NO_ACK = set('chatPeek input termResize termAttach codeText folderStatsReset outsideReset'); // frequent, and harmless to lose
 const REPLIES = set('chatPeek toast chatOlder attached dirList folderLs diffData codeSaved codeDisk codeFocus term termSnap'); // what a host may send back to a window
 
@@ -122,7 +122,7 @@ class Remote {
     keys.diffs = pick(s.diffs, roots);
     keys.folderStats = pick(s.folderStats, all); keys.outsideAccess = pick(s.outsideAccess, all); keys.instructStatus = pick(s.instructStatus, eids);
     const prev = c.activeBoard; c.activeBoard = b; keys.assistant = c.assistant.state(); c.activeBoard = prev; // its conversation about this canvas
-    keys.machine = { history: s.history, agents: s.agents, agentInstalls: s.agentInstalls, apiKeys: s.apiKeys }; // what the menus offer
+    keys.machine = { history: s.history, agents: s.agents, agentInstalls: s.agentInstalls, apiKeys: s.apiKeys, assistantMode: c.settings.assistantMode || 'busy' }; // what the menus offer
     return { keys, chats };
   }
   // called on every core tick with the state the window is about to get
@@ -204,6 +204,10 @@ class Remote {
     }
     if (r.type === 'dropFiles') r.files = (Array.isArray(r.files) ? r.files : []).map((f) => ({ name: f.name, mime: f.mime, size: f.size, data: f.data }));
     const w = r.id ? c.find(r.id) : null, name = String(msg.name || 'another computer').slice(0, 60);
+    if (r.type === 'assistantMode') { // the one setting another device may change: the rest of the settings stay closed to it
+      if (!['away', 'busy', 'work'].includes(r.mode)) return 'That is not a mode.';
+      r.type = 'settings'; r.value = { assistantMode: r.mode };
+    }
     if (r.type === 'send') {
       if (!w || !w.pty) return `${w ? w.m.name : 'That worker'} isn’t running on ${here}.`;
       c.addLog(`${w.m.name}: message from ${name}`);

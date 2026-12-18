@@ -1,7 +1,7 @@
 (function(){
 'use strict';
 var PAL=['var(--accent)','var(--ok)','var(--warn)','var(--bad)','#60a5fa','#c084fc','#2dd4bf','#f472b6'];
-var ICON={instruct:'✦',chart:'▓',figure:'▣',browser:'◎',note:'✎',file:'▤',data:'▦',group:'⬚',canvas:'⧉',activity:'◷',github:'⎇',diff:'±',folder:'🗀',notify:'🔔'};
+var ICON={instruct:'✦',chart:'▓',figure:'▣',browser:'◎',note:'✎',file:'▤',data:'▦',group:'⬚',canvas:'⧉',activity:'◷',github:'⎇',diff:'±',folder:'🗀',notify:'🔔',clock:'⏱'};
 var NS='http://www.w3.org/2000/svg';
 var cards={};        // id -> {root,body,head,title,bind,sig,bodySig,el}
 var local={};        // id -> element (latest known)
@@ -144,7 +144,7 @@ function applyPan(){saveView();
 }
 function markSel(){for(var id in cards)cards[id].root.classList.toggle('sel',id===selId);}
 
-var DIMS={code:[600,440,'Untitled'],instruct:[360,300,'Instructions'],chart:[420,280,'Chart'],figure:[360,260,'Figure'],browser:[520,360,'Browser'],note:[260,200,'Note'],data:[480,300,'Data'],group:[820,560,'Group'],activity:[380,460,'Activity'],github:[420,500,'GitHub'],diff:[860,560,'Diff'],folder:[340,180,'Folder'],notify:[380,460,'Notifications']};
+var DIMS={code:[600,440,'Untitled'],instruct:[360,300,'Instructions'],chart:[420,280,'Chart'],figure:[360,260,'Figure'],browser:[520,360,'Browser'],note:[260,200,'Note'],data:[480,300,'Data'],group:[820,560,'Group'],activity:[380,460,'Activity'],github:[420,500,'GitHub'],diff:[860,560,'Diff'],folder:[340,180,'Folder'],notify:[380,460,'Notifications'],clock:[300,250,'Clock']};
 var placing=null;
 function cancelPlace(){if(!placing)return;placing.ghost.remove();window.removeEventListener('mousemove',placing.mv,true);window.removeEventListener('mousedown',placing.md,true);window.removeEventListener('keydown',placing.kd,true);view&&view.classList.remove('placing');placing=null;}
 /* Click "+ Kind", then click on the canvas to drop it there (Esc cancels). Nothing appears until the second click. */
@@ -174,7 +174,7 @@ function create(kind,x,y){
   if(kind==='activity'||kind==='github'||kind==='diff')el.config={targets:[]};
   if(kind==='folder'){el.config={path:'',targets:[],modes:{}};setTimeout(function(){if(window.AsterisFolder)AsterisFolder.open(function(p){if(p)post_({type:'folderPath',id:el.id,path:p});},{folderOnly:true});},60);}
   if(kind==='instruct')el.config={targets:[],text:'',file:'',params:{}}; // user context + settings for connected workers (ui/instruct.js)
-  if(kind==='notify')el.config={targets:[]};
+  if(kind==='notify'||kind==='clock')el.config={targets:[]};
   if(kind==='data')el.data={headers:['A','B','C'],rows:[['','',''],['','',''],['','','']]};
   upsert(el);syncCards([el],true);
 }
@@ -316,6 +316,7 @@ function paintBody(c,el){
   if(el.kind==='code'&&window.AsterisCode){window.AsterisCode.paint(c,el);return;} // code editor node (code.js)
   if(el.kind==='file'&&window.AsterisDocs){window.AsterisDocs.paint(c,el);return;}
   if(el.kind==='instruct'&&window.AsterisInstruct){AsterisInstruct.paint(c,el);return;}
+  if(el.kind==='clock'&&window.AsterisClock){AsterisClock.paint(c,el);return;} // a countdown that messages workers (clock.js)
   if(window.AsterisPanels&&AsterisPanels.has(el.kind)){AsterisPanels.paint(c,el);return;}
   if(el.kind==='canvas'&&window.AsterisNest){AsterisNest.paint(c,el);return;} // a nested canvas (nest.js)
   var k=el.kind,sig;

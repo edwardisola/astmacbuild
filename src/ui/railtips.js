@@ -18,6 +18,7 @@ var SCENES = {
     [[58, 30], [80, 50], [102, 38], [124, 62]].map(function (b, i) { return '<rect class="ac a-gy" x="' + b[0] + '" y="' + (86 - b[1]) + '" width="14" height="' + b[1] + '" rx="2"' + d_((0.4 + i * 0.22).toFixed(2)) + '/>'; }).join('')),
   browser: S(win(22, 10, 156, 92, 0) + '<rect class="w2" x="30" y="23" width="140" height="9" rx="4.5"/><rect class="ac a-gx" x="30" y="34" width="140" height="2" rx="1"' + d_(0.5) + '/>' + ls(32, 46, [110, 96, 120, 70], 1.0)),
   note: S('<g class="a-pop"><rect class="nt" x="58" y="12" width="84" height="86" rx="3"/></g>' + ls(68, 30, [58, 50, 62, 38], 0.4, 'l2')),
+  clock: S('<g class="a-pop"><circle class="w" cx="100" cy="56" r="42"/></g>' + link('M100 56V28M100 56l20 12', 52, 0.5) + '<circle class="ac a-pop" cx="100" cy="56" r="4"' + d_(0.4) + '/>'),
   data: S(win(56, 52, 88, 50, 0.9) + ls(64, 68, [60, 48, 64], 1.4) + '<g class="a-drop"><path class="fl" d="M84 4h20l10 10v28H84z"/><path class="hl" d="M104 4v10h10"/><path class="hl" d="M91 26h16M91 32h12"/></g>'),
   folder: S('<g class="a-pop"><path class="fo" d="M12 38h20l5 6h26v34H12z"/></g>' + win(122, 24, 68, 56, 0.4) + ls(130, 42, [48, 38, 44], 1.6) +
     link('M64 62C88 62 98 52 122 52', 70, 0.9) + link('M160 68l4 4 9-9', 24, 2.0).replace('class="ln', 'class="ln okk')),
@@ -54,6 +55,7 @@ var INFO = {
   figure: ['Figure', 'A chart you can drop anywhere: bars, lines, pies. Ask a worker or the assistant to fill it with real numbers.', 'figure'],
   browser: ['Browser', 'A live web page on your canvas, for docs, a local preview or a dashboard you want next to your workers.', 'browser'],
   note: ['Note', 'A sticky note for plans, reminders or pasted context. Workers can read and write notes too.', 'note'],
+  clock: ['Clock', 'Set a time and connect it to a worker. When time is up, the worker is asked to redo its last task. It can repeat.', 'clock'],
   data: ['Add a file', 'Any file becomes a card on the canvas: images, PDFs, spreadsheets, text. You can also just drop one on the canvas.', 'data'],
   folder: ['Folder', 'Gives workers access to a folder or repo. A worker can only reach folders you connect to it, so drag from its edge onto a worker.', 'folder'],
   group: ['Group', 'A frame around workers that belong together. They can message each other, move as one, and share access to a connected folder.', 'group'],

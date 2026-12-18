@@ -8,11 +8,13 @@ function post_(m){try{if(typeof post==='function')post(m);else chrome.webview.po
 // ---- the bar's settings, behind the three dots: which agent CLI answers (the installed agents the user picked in setup that
 // can run one-shot; the model is the app's choice), attaching, and the way to the rest in Settings
 var agList=[],agCur='',agSeen=0,moreBtn=null,menu=null,chooser=null;
+// how available the user is (settings.assistantMode); what each mode makes the assistant do lives in core/assistant.js
+var MODES=[['away','Away','Tells you only about decisions, serious failures and risks.'],['busy','Busy','Also tells you when work is blocked or finished.'],['work','Work','Passes on most of what workers tell it.']],mode='busy';
 function fillPick(st){
   var rows=(st.agents&&st.agents.agents)||[],s=st.settings||{},en=s.enabledAgents,A=st.assistant||{},cur=A.agent||'';
   var list=rows.filter(function(a){return a.installed&&a.headless&&(!en||en.indexOf(a.id)>=0||a.id===cur);});
-  var sig=JSON.stringify([list.map(function(a){return a.id;}),cur,rows.length]);if(sig===pickSig)return;pickSig=sig;
-  agList=list;agCur=cur;agSeen=rows.length;
+  var m=s.assistantMode||'busy',sig=JSON.stringify([list.map(function(a){return a.id;}),cur,rows.length,m]);if(sig===pickSig)return;pickSig=sig;
+  agList=list;agCur=cur;agSeen=rows.length;mode=m;
   var now=list.filter(function(a){return a.id===cur;})[0];
   if(moreBtn)moreBtn.title='Assistant settings'+(now?' (answered by '+now.label+')':'');
   if(menu)fillMenu();
@@ -21,7 +23,15 @@ function menuItem(label,cls,run){
   var b=mk('button',cls||null,label);b.type='button';b.setAttribute('role','menuitem');if(run)b.onclick=run;else b.disabled=true;menu.appendChild(b);return b;
 }
 function fillMenu(){
+  // redrawn when the app answers: the keys stay on the same entry, so Escape and the arrows keep working
+  var held=menu.contains(document.activeElement)&&(document.activeElement.dataset.mode||document.activeElement.textContent);
   menu.textContent='';
+  menu.appendChild(mk('div','ch-mh','Mode'));
+  var seg=menu.appendChild(mk('div','ch-modes'));seg.setAttribute('role','group');seg.setAttribute('aria-label','Assistant mode');
+  MODES.forEach(function(x){var on=x[0]===mode,b=mk('button',on?'sel':'',x[1]);b.type='button';b.setAttribute('role','menuitemradio');b.setAttribute('aria-checked',on?'true':'false');b.dataset.mode=x[0];if(x[2])b.title=x[2];
+    b.onclick=function(){mode=x[0];pickSig='';post_({type:'settings',value:{assistantMode:x[0]}});b.focus();fillMenu();};seg.appendChild(b);});
+  var about=MODES.filter(function(x){return x[0]===mode;})[0];if(about&&about[2])menu.appendChild(mk('div','ch-mode-about',about[2]));
+  menu.appendChild(mk('div','ch-msep'));
   menu.appendChild(mk('div','ch-mh','Answered by'));
   if(!agList.length)menuItem(agSeen?'No agent installed':'Looking for agent CLIs\u2026');
   agList.forEach(function(a){var on=a.id===agCur,b=menuItem(a.label,on?'on':'',function(){closeMenu(true);if(!on){pickSig='';post_({type:'assistantAgent',agent:a.id});}});
@@ -33,6 +43,7 @@ function fillMenu(){
     if(t&&!(m&&m.classList.contains('on')))t.click(); // the gear closes Settings if it is already open
     var x=document.querySelector('#st .sf-x');if(x&&!x.hidden)x.click(); // a search could be hiding the Agents card
     setTimeout(function(){var c=document.querySelector('.su-card');if(c)c.scrollIntoView({block:'center'});},300);});
+  var back=held&&[].filter.call(menu.querySelectorAll('button:not(:disabled)'),function(b){return (b.dataset.mode||b.textContent)===held;})[0];if(back)back.focus();
 }
 function outside(e){if(menu&&!menu.contains(e.target)&&e.target!==moreBtn)closeMenu();}
 function onSize(){closeMenu();}
@@ -46,6 +57,7 @@ function openMenu(){
   menu.onkeydown=function(e){
     e.stopPropagation();var all=[].slice.call(menu.querySelectorAll('button:not(:disabled)')),i=all.indexOf(document.activeElement);
     if(e.key==='Escape'){e.preventDefault();closeMenu(true);}
+    else if((e.key==='ArrowLeft'||e.key==='ArrowRight')&&document.activeElement&&document.activeElement.dataset.mode){e.preventDefault();all[(i+(e.key==='ArrowRight'?1:-1)+all.length)%all.length].focus();}
     else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();all[(i+(e.key==='ArrowDown'?1:-1)+all.length)%all.length].focus();}
     else if(e.key==='Tab')closeMenu();};
   menu.onmousedown=function(e){if(!e.target.closest('button'))e.preventDefault();}; // a click on a heading keeps the keys in the menu
