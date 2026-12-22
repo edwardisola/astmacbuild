@@ -3,7 +3,8 @@ const { app, BrowserWindow, ipcMain, nativeTheme, shell, powerMonitor } = requir
 const path = require('path');
 const { Core } = require('./core/core');
 const { newer, latestMac, dmgUrl } = require('./macupdate');
-let win, core;
+const appZoom = require('./appzoom');
+let win, core, zoom;
 
 // One Asterris at a time: a second copy would start every worker twice.
 if (!app.requestSingleInstanceLock()) { app.quit(); }
@@ -54,10 +55,12 @@ function watchForNewMac() {
 
 app.whenReady().then(() => {
   core = new Core();
+  core.analytics.start(app.isPackaged, app.getVersion()); // anonymous usage counts, installed builds only
   win = new BrowserWindow({ width: 1400, height: 900, backgroundColor: '#0e0e12', title: 'Asterris', autoHideMenuBar: true, icon: path.join(__dirname, 'ui', 'logo.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true,
       backgroundThrottling: false } }); // a minimised window still renews the sign-in and answers other computers
   powerMonitor.on('resume', () => toUI({ type: 'authStale' })); // the sign-in may have expired during sleep
+  zoom = appZoom.setup(win, process.env.ASTERRIS_HOME, toUI); // Ctrl +, Ctrl -, Ctrl 0
   win.loadFile(path.join(__dirname, 'ui', 'index.html'));
   // web links (website, "get a key", docs) open in the user's browser, not in a bare app window
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
@@ -69,6 +72,7 @@ app.whenReady().then(() => {
 });
 ipcMain.on('ui:post', (_e, m) => { try {
     if (m && m.type === 'titlebar') { nativeTheme.themeSource = m.dark ? 'dark' : 'light'; if (m.bg) win.setBackgroundColor(m.bg); return; }
+    if (m && m.type === 'appZoom') { if (zoom) zoom.zoom(Math.sign(+m.dir || 0)); return; }
     if (m && m.type === 'installUpdate') { if (updater && update.state === 'ready') { core?.shutdown(); updater.quitAndInstall(false, true); } return; }
     if (m && m.type === 'clipboardWrite') { require('electron').clipboard.writeText(String(m.text || '')); return; } // works without window focus, unlike navigator.clipboard
     if (m && m.type === 'googleSignIn') { google.start(); return; }
@@ -84,7 +88,8 @@ async function saveExport(m) {
   const { dialog } = require('electron'), fs = require('fs');
   let buf;
   if (m.type === 'captureExport') {
-    const r = { x: Math.max(0, m.x | 0), y: Math.max(0, m.y | 0), width: Math.max(1, m.w | 0), height: Math.max(1, m.h | 0) };
+    const z = win.webContents.getZoomFactor(), px = (v, min) => Math.max(min, Math.round((+v || 0) * z));
+    const r = { x: px(m.x, 0), y: px(m.y, 0), width: px(m.w, 1), height: px(m.h, 1) };
     buf = (await win.webContents.capturePage(r)).toPNG();
   } else buf = m.base64 != null ? Buffer.from(String(m.base64), 'base64') : Buffer.from(String(m.text || ''), 'utf8');
   const name = path.basename(String(m.name || 'figure')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || 'figure';

@@ -46,7 +46,7 @@ nav.col{width:52px}nav.col .lbl,nav.col .tab,nav.col #saved,nav.col .dim{display
 <main id="m-settings"><div class="pad"><div id="st"></div></div></main>
 <div id="chat"></div></div></div>
 <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css"><script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script><script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
-<script src="docs.js"></script><script src="canvas.js"></script><script src="nodes.js"></script><script src="look.js"></script><script src="figures.js"></script><script src="telemetry.js"></script><script src="instruct.js"></script><script src="clock.js"></script><script src="importer.js"></script><script src="panels.js"></script><script src="nest.js"></script><script src="folder.js"></script><script src="undo.js"></script><script src="remote.js"></script><script src="watermark.js"></script><script src="authgate.js"></script><script src="keys-ui.js"></script><script src="update.js"></script><script src="setup.js"></script><script src="chat.js"></script><script src="hotkeys.js"></script><script src="ctrlpan.js"></script><script src="shells.js"></script><script src="inbox.js"></script><script src="code.js"></script><script src="explorer.js"></script><script src="renderwatch.js"></script><script src="handoff.js"></script><script src="feedback.js"></script><script src="railtips.js"></script><script src="tour.js"></script><script src="fullscreen.js"></script><script src="notify.js"></script>
+<script src="docs.js"></script><script src="canvas.js"></script><script src="nodes.js"></script><script src="look.js"></script><script src="figures.js"></script><script src="telemetry.js"></script><script src="instruct.js"></script><script src="clock.js"></script><script src="importer.js"></script><script src="panels.js"></script><script src="nest.js"></script><script src="folder.js"></script><script src="undo.js"></script><script src="remote.js"></script><script src="watermark.js"></script><script src="authgate.js"></script><script src="keys-ui.js"></script><script src="update.js"></script><script src="setup.js"></script><script src="chat.js"></script><script src="hotkeys.js"></script><script src="ctrlpan.js"></script><script src="shells.js"></script><script src="inbox.js"></script><script src="code.js"></script><script src="explorer.js"></script><script src="renderwatch.js"></script><script src="handoff.js"></script><script src="feedback.js"></script><script src="railtips.js"></script><script src="tour.js"></script><script src="fullscreen.js"></script><script src="notify.js"></script><script src="zoom.js"></script>
 <script>
 const $=id=>document.getElementById(id),post=m=>chrome.webview.postMessage(m);
 let S=null,sel="",cfg=null,last="";
@@ -112,6 +112,7 @@ const GROUPS=[
  ["Orchestration",[["autoReprompt","Re-prompt blank cards","When a card a worker made renders blank, fails to draw or never gets data, ask that worker to write it again (up to 3 times per card in 10 minutes).","bool"],["assistantReadAlong","Read along while I type","When you pause, the assistant’s smallest model reads what you have typed so far (before you send it) to show what it is about and offer to send it straight to a worker. Claude Code only.","bool"],["lowEffortMessages","Low effort for Asterris messages","Claude Code workers answer Asterris\u2019s own setup, introduction and notice messages at low effort, then go back to their normal level. Your messages and messages from other workers never change it. Off by default: it works by typing /effort into the terminal, which can glitch with many workers.","bool"],["sendIntroPrompt","Send intro prompt","Tell each session its role, links and the messaging protocol.","bool"],["autoIntro","Run introductions automatically","Introductions and goodbyes run on their own with a small status line, and any permission request during them is declined. Off: you see and answer every prompt.","bool"],["connectedOnlyMessages","Only connected workers can message","Workers can only message workers they are linked or grouped with (or that you @mentioned). Off: any worker can message any other.","bool"]]],
  ["Self-review",[["autoSelfReview","Auto self-review","Analyse transcripts locally and, only if work repeats, ask the session to propose fixed-code routines.","bool"],["selfReviewEveryTurns","Review every N turns","Completed turns between automatic self-reviews.","number"]]],
  ["Handoff between computers",[["remoteControl","Allow remote control","Let your other signed-in computers use this computer’s canvases as if they were sitting here. Anyone signed in to your account can then run things on this computer. Needs Plus.","bool"],["handoffTranscripts","Save conversations for handoff","With canvas sync, Claude Code and Codex conversations are saved to your account (private to you) so another computer can continue them. Off: only handoff notes are saved.","bool"],["handoffAiSummary","AI summary in handoff notes","Every few turns, while a worker is idle, the canvas assistant's agent writes a short summary into its handoff note.","bool"],["handoffSummaryEveryTurns","Summary every N turns","Your messages to a worker between summaries.","number"],["handoffAutoRelease","Hand off when asked","When another of your computers asks to take over a canvas, hand it off once its workers finish their turn.","bool"],["projectsFolder","Projects folder","Where repos are cloned when you take over a canvas on this computer. Empty: the default folder.","text"]]],
+ ["Privacy",[["shareUsage","Share anonymous usage counts","Tells us when the app starts, its version and your system, and when a worker is added, a clock is set or the assistant is used, under a random number for this install. Never your messages, files, names or keys. Off: nothing is sent.","bool"]]],
  ["Safety",[["maxAutoPromptsPerHour","Automated prompts per hour","Cap on automated prompts typed into one session per hour. Your own prompts are never limited.","number"]]],
 ];
 let _saveT=0,_savedT=0;
@@ -140,6 +141,7 @@ function build(){ // settings page, built once; every change autosaves
     root.append(card)});
   mark()}
 function mark(){document.querySelectorAll(".sw").forEach(s=>s.classList.toggle("on",s.dataset.k==cfg.theme))}
+const _renderErr={};function guard(n,f){try{f()}catch(e){const k=n+e.message;if(!_renderErr[k]){_renderErr[k]=1;if(window.console)console.error('render '+n,e)}}}
 function render(d){
   S=d;sel=d.selected;applyTheme(d.theme);
   if(!cfg){cfg=JSON.parse(JSON.stringify(d.settings));cfgBase=JSON.parse(JSON.stringify(d.settings));build()}
@@ -151,10 +153,10 @@ function render(d){
   const v=$("view"),stick=v.scrollTop+v.clientHeight>=v.scrollHeight-20;
   v.textContent=d.detail==0?d.screen:(d.summary||(d.summarizing?"Summarizing…":"Waiting for output…"))+(d.summarizing&&d.summary?"\n\n(updating…)":"");
   v.style.fontFamily=d.detail==0?"Consolas,monospace":"inherit";if(stick)v.scrollTop=v.scrollHeight;
-  renderBoards(d);renderWork(d);
+  guard('boards',()=>renderBoards(d));guard('work',()=>renderWork(d));
   const A=d.activeBoard||"main",inB=x=>(x.boardId||x.board||"main")===A,ws2=d.workers.filter(inB),ids=new Set(ws2.map(w=>w.id));
   const d2=Object.assign({},d,{workers:ws2,elements:d.elements.filter(inB),links:d.links.filter(l=>ids.has(l.from)&&ids.has(l.to))});
-  window.AsterisFull=d;window.AsterisHandoff&&AsterisHandoff.render(d);window.AsterisUpdate&&AsterisUpdate.render(d);window.AsterisCanvas&&AsterisCanvas.render(d2);window.AsterisNodes&&AsterisNodes.render(d2);window.AsterisNest&&AsterisNest.render(d);window.AsterisChat&&AsterisChat.render(d)}
+  window.AsterisFull=d;[['AsterisHandoff',d],['AsterisUpdate',d],['AsterisCanvas',d2],['AsterisNodes',d2],['AsterisNest',d],['AsterisChat',d]].forEach(p=>guard(p[0],()=>window[p[0]]&&window[p[0]].render(p[1])))}
 let _wsig="";
 const WC={remote:"var(--dim)",idle:"var(--ok)",busy:"var(--warn)",needsinput:"var(--bad)",starting:"var(--accent)",shell:"var(--dim)",exited:"var(--dim)",queued:"var(--dim)"};
 function renderWork(d){
@@ -188,11 +190,14 @@ function boardMenu(e,b,d,fromWork){e.preventDefault();e.stopPropagation();
   const m=el("div","nd-menu bd-menu");m.style.left=e.clientX+"px";m.style.top=e.clientY+"px";
   const close=()=>{m.remove();document.removeEventListener("mousedown",away,true)},away=ev=>{if(!m.contains(ev.target))close()};
   const item=(t,f,cls)=>{const i=el("div","nd-mi"+(cls?" "+cls:""),t);i.onclick=ev=>{ev.stopPropagation();close();f()};m.append(i)};
+  const tab=!fromWork&&e.currentTarget&&e.currentTarget.querySelector(".bn");
   if(fromWork)item("Open",()=>{post({type:"boardSwitch",id:b.id});document.querySelector('.tab[data-t=canvas]').click()});
+  if(tab)item("Rename",()=>tab.dispatchEvent(new MouseEvent("dblclick",{bubbles:true})));
   if(!b.closed&&open.length>1)item("Close tab",()=>post({type:"boardClose",id:b.id}));
   if(window.AsterisHandoff)AsterisHandoff.menu(item,b,d);
   const shown=new Set(d.elements.filter(x=>x.kind==="canvas"&&x.config&&x.config.board===b.id).map(x=>x.boardId||"main")).size;
-  if(bs.length>1)item("Delete canvas",()=>{if((c===0&&!shown)||confirm('Delete "'+b.name+'"? This removes its '+c+' item'+(c==1?"":"s")+" and stops its workers."+(shown?" It is also shown inside "+shown+(shown==1?" other canvas, which":" other canvases, which")+" will say it is gone.":"")))post({type:"boardDelete",id:b.id})},"bd-del");
+  if(bs.length>1&&m.children.length)m.append(el("div","nd-sep"));
+  if(bs.length>1)item("Delete canvas",()=>{if((c===0&&!shown)||confirm('Delete "'+b.name+'"? This removes its '+c+' item'+(c==1?"":"s")+" and stops its workers."+(shown?" It is also shown inside "+shown+(shown==1?" other canvas, which":" other canvases, which")+" will say it is gone.":"")))post({type:"boardDelete",id:b.id})},"bd-del danger");
   if(!m.children.length)return;
   document.body.append(m);const r=m.getBoundingClientRect();
   if(r.right>innerWidth)m.style.left=Math.max(4,innerWidth-r.width-4)+"px";if(r.bottom>innerHeight)m.style.top=Math.max(4,innerHeight-r.height-4)+"px";
@@ -212,12 +217,15 @@ function renderBoards(d){
     t.oncontextmenu=e=>boardMenu(e,b,d,false);
     t.onclick=()=>{if(b.id!==A)post({type:"boardSwitch",id:b.id})};
     n.ondblclick=e=>{e.stopPropagation();const i=el("input","bi");i.value=b.name;n.replaceWith(i);i.focus();i.select();
-      const done=ok=>{if(ok&&i.value.trim())post({type:"boardRename",id:b.id,name:i.value.trim()});_bsig="";};
-      i.onkeydown=ev=>{ev.stopPropagation();if(ev.key==="Enter")done(true);if(ev.key==="Escape")done(false)};i.onblur=()=>done(true);i.onclick=ev=>ev.stopPropagation()};
+      let over=false,away=false;const out=ev=>{if(ev.target!==i)away=true},done=ok=>{if(over)return;over=true;document.removeEventListener("mousedown",out,true);const v=i.value.trim();if(ok&&v){post({type:"boardRename",id:b.id,name:v});n.textContent=v}i.replaceWith(n);_bsig="";guard("boards",()=>renderBoards(S))};
+      document.addEventListener("mousedown",out,true);
+      i.onkeydown=ev=>{ev.stopPropagation();if(ev.key==="Enter"||ev.key==="Tab"){ev.preventDefault();done(true)}if(ev.key==="Escape")done(false)};
+      i.onblur=()=>setTimeout(()=>{if(over)return;if(away||!document.hasFocus())done(true);else i.focus()},0); // a popup or panel taking the focus must not close it, a click elsewhere or leaving the window does
+      i.onclick=ev=>ev.stopPropagation()};
     x.onclick=e=>{e.stopPropagation();if(open.length>1)post({type:"boardClose",id:b.id})};
     if(open.length<2)x.style.display="none";
     const ic=window.AsterisHandoff&&AsterisHandoff.badges(b,d);if(ic)t.append(ic);t.append(n,x);host.append(t)});
-  const add=el("div","bt add","+");add.title="New board";add.onclick=()=>post({type:"boardCreate"});host.append(add);
+  const add=el("div","bt add","+");add.title="New canvas";add.onclick=()=>post({type:"boardCreate"});host.append(add);
 }
 chrome.webview.addEventListener("message",e=>{const d=typeof e.data=="string"?JSON.parse(e.data):e.data;if(d&&(d.type==="term"||d.type==="termSnap")){window.AsterisNodes&&AsterisNodes.onTerm&&AsterisNodes.onTerm(d);return}if(d&&d.type==="chatOlder"){window.AsterisNodes&&AsterisNodes.onChatOlder&&AsterisNodes.onChatOlder(d);return}if(d&&d.type==="attached"){window.AsterisNodes&&AsterisNodes.onAttached&&AsterisNodes.onAttached(d);return}if(d&&d.type==="update"){window.AsterisUpdate&&AsterisUpdate.show(d);return}if(d&&d.type==="diffData"){window.AsterisPanels&&AsterisPanels.onDiff(d);return}if(d&&d.type==="remoteSelf"){window.AsterisRemote&&AsterisRemote.self(d.id);return}if(d&&d.type==="remoteOut"){window.AsterisRemote&&AsterisRemote.send(d.msg);return}if(d&&d.type==="googleSignIn"){window.AsterrisAccount&&AsterrisAccount.google(d);return}if(d&&d.type==="authStale"){window.AsterrisAccount&&AsterrisAccount.refresh();return}if(d&&d.type==="syncStatus"){window.AsterrisAccount&&AsterrisAccount.syncStatus(d.status);return}if(d&&d.type==="remoteSend"){window.AsterisNodes&&AsterisNodes.onRemoteSend(d);return}if(d&&d.type==="fitView"){setTimeout(()=>window.fitAll&&fitAll(),500);return}if(d&&d.type==="toast"){window.AsterisToast&&AsterisToast(d.text);return}if(d&&d.type==="dirList"){window.AsterisFolder&&AsterisFolder.onList(d);return}if(d&&d.type==="folderLs"){window.AsterisExplorer&&AsterisExplorer.onLs(d);return}if(d&&(d.type==="codeSaved"||d.type==="codeDisk"||d.type==="codeFocus")){window.AsterisCode&&AsterisCode.onMsg(d);return}if(d&&/^handoff/.test(d.type||"")){window.AsterisHandoff&&AsterisHandoff.onMsg(d);return}if(d&&d.type==="snapReq"){window.AsterisSnap&&AsterisSnap(d.id,d.note);return}if(d&&/^import(Offer|Done)$/.test(d.type||"")){window.AsterisImport&&AsterisImport.onMsg(d);return}if(d&&d.type==="ping")return;if(d&&d.type==="chatPeek"){window.AsterisChat&&AsterisChat.onPeek(d);return}if(d&&d.type==="directFailed"){window.AsterisChat&&AsterisChat.onDirectFail(d);return}/* notify.js shows it */render(d)});
 </script>

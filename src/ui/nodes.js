@@ -121,17 +121,21 @@
       var hit = e.target.closest && e.target.closest('.nd,.cv-card'), hk = hit && ((hit.classList.contains('nd') ? 'w:' : 'e:') + hit.dataset.id);
       if (hk && !sel[hk]) { sel = {}; sel[hk] = 1; paintSel(); }
       if (Object.keys(sel).length > 1 || hk) return selMenu(e);
-      var w = AsterisToWorld(e.clientX, e.clientY), onNode = e.target.closest && e.target.closest('.nd');
+      var w = AsterisToWorld(e.clientX, e.clientY);
       menu = mk('div', 'nd-menu'); menu.style.left = e.clientX + 'px'; menu.style.top = e.clientY + 'px';
-      function item(label, fn) { var b = mk('div', 'nd-mi', label); b.onclick = function () { closeMenu(); fn(); }; menu.appendChild(b); }
+      function item(label, fn, cls) { var b = mk('div', 'nd-mi' + (cls ? ' ' + cls : '')), m2 = /^(\S) (.*)$/.exec(label); b.append(mk('span', 'nd-ic', m2 ? m2[1] : ''), m2 ? m2[2] : label); b.onclick = function () { closeMenu(); fn(); }; menu.appendChild(b); }
+      function sep() { menu.appendChild(mk('div', 'nd-sep')); }
       item('＋ New worker here', function () { post_({ type: 'newWorker', x: Math.round(w.x - 180), y: Math.round(w.y - 20) }); });
-      item('＋ Figure', function () { AsterisAdd('figure'); });
-      item('＋ Browser', function () { AsterisAdd('browser'); });
-      item('＋ Note', function () { AsterisAdd('note'); });
+      sep();
+      // placed where the menu was opened, in one click
+      [['figure', 'Figure'], ['browser', 'Browser'], ['note', 'Note'], ['clock', 'Clock'], ['instruct', 'Instructions'], ['folder', 'Folder'], ['group', 'Group']].forEach(function (k) { item('＋ ' + k[1], function () { AsterisAddAt(k[0], w.x, w.y); }); });
+      sep();
+      item('＋ File…', function () { post_({ type: 'pickFile', x: Math.round(w.x), y: Math.round(w.y), board: window.AsterisBoard() }); });
       var cx = e.clientX, cy = e.clientY;
       item('⧉ Insert canvas…', function () { menu = AsterisNest.insertMenu(cx, cy, w); });
-      if (onNode) item('✕ Close this worker', function () { post_({ type: 'closeWorker', id: onNode.dataset.id }); });
       document.body.appendChild(menu);
+      var box = menu.getBoundingClientRect(); // keep a menu opened near an edge inside the window
+      menu.style.left = Math.max(4, Math.min(cx, window.innerWidth - box.width - 4)) + 'px'; menu.style.top = Math.max(4, Math.min(cy, window.innerHeight - box.height - 4)) + 'px';
     });
     return true;
   }
@@ -155,7 +159,7 @@
     var keys = Object.keys(sel), ws = keys.filter(function (k) { return k[0] === 'w'; }).map(function (k) { return k.slice(2); }),
         es = keys.filter(function (k) { return k[0] === 'e'; }).map(function (k) { return k.slice(2); });
     var m = mk('div', 'nd-menu'); m.style.left = e.clientX + 'px'; m.style.top = e.clientY + 'px';
-    m.appendChild(mk('div', 'nd-mh', keys.length + ' selected (' + ws.length + ' workers, ' + es.length + ' elements)'));
+    m.appendChild(mk('div', 'nd-mh', keys.length + ' selected (' + ws.length + (ws.length === 1 ? ' worker, ' : ' workers, ') + es.length + (es.length === 1 ? ' card)' : ' cards)')));
     var row = mk('div', 'nd-sw'); row.appendChild(mk('span', 'nd-mlabel', 'Colour'));
     SW.forEach(function (c, i) {
       var s = mk('span', 'nd-swatch'); s.style.background = c; s.title = 'Set colour';
@@ -170,7 +174,7 @@
       row.appendChild(s);
     });
     m.appendChild(row);
-    function item(label, fn) { var b = mk('div', 'nd-mi', label); b.onclick = function () { closeMenu(); fn(); }; m.appendChild(b); }
+    function item(label, fn, cls) { var b = mk('div', 'nd-mi' + (cls ? ' ' + cls : '')), m2 = /^(\S) (.*)$/.exec(label); b.append(mk('span', 'nd-ic', m2 ? m2[1] : ''), m2 ? m2[2] : label); b.onclick = function () { closeMenu(); fn(); }; m.appendChild(b); }
     var at = { x: e.clientX, y: e.clientY };
     // inside a group box the right-click lands on the box: offer to put a canvas there
     var box = es.length === 1 && !ws.length && lastS && (lastS.elements || []).filter(function (x) { return x.id === es[0] && x.kind === 'group'; })[0];
@@ -180,11 +184,12 @@
       item('⇄ Link these workers', function () { for (var i = 0; i < ws.length; i++) for (var j = i + 1; j < ws.length; j++) post_({ type: 'link', from: ws[i], to: ws[j] }); });
     }
     ((lastS && lastS.boards) || []).filter(function (b) { return b.id !== lastS.activeBoard; }).forEach(function (b) {
-      item('↦ Move to board: ' + b.name, function () { post_({ type: 'moveToBoard', ids: keys, board: b.id }); sel = {}; paintSel(); });
+      item('↦ Move to canvas: ' + b.name, function () { post_({ type: 'moveToBoard', ids: keys, board: b.id }); sel = {}; paintSel(); });
     });
     // deleting only ever happens when this item is clicked (it used to run while the menu was being built)
-    item('✕ Delete ' + (keys.length > 1 ? keys.length + ' selected' : ws.length ? 'worker' : 'card'), function () { delSel(); });
     item('Clear selection', function () { sel = {}; paintSel(); });
+    m.appendChild(mk('div', 'nd-sep'));
+    item('✕ Delete ' + (keys.length > 1 ? keys.length + ' selected' : ws.length ? 'worker' : 'card'), function () { delSel(); }, 'danger'); // destructive: last, apart
     menu = m; document.body.appendChild(m);
   }
 
@@ -282,7 +287,7 @@
     var d;
     if (e.k === 'top') { d = mk('div', 'nc-top', e.text); if (/Earlier/.test(e.text) && n) { d.classList.add('more'); d.onclick = function () { loadOlder(n); }; } return d; }
     var tm = e.k === 'user' && /^\s*(?:<pasted_content[^>]*>\s*)?\[Asterris \u00b7 ([^\]]+)\]/.exec(e.text);
-    if (tm) { d = mk('div', 'nc-task'); d.appendChild(mk('i', 'nd-spin still')); d.appendChild(mk('span', null, tm[1])); d.title = e.text.slice(0, 1500); } // a setup moment kept in the history
+    if (tm) { d = mk('div', 'nc-task'); d.appendChild(mk('i', 'nd-spin still')); var said = tm[1] === 'Clock' ? e.text.slice(e.text.indexOf(tm[0]) + tm[0].length).replace(/<\/pasted_content[^>]*>/g, '').replace(/\s+/g, ' ').trim() : ''; d.appendChild(mk('span', null, tm[1] + (said ? ': ' + said.slice(0, 120) : ''))); d.title = e.text.slice(0, 1500); } // a setup moment kept in the history
     else if (e.k === 'user' && /^\s*(<pasted_content[^>]*>\s*)?\[Asterris[ \]]/.test(e.text)) { d = mk('div', 'nc-auto', '\u2699 ' + autoNote(e.text)); d.title = e.text.slice(0, 1500); }
     else if (e.k === 'user') {
       d = mk('div', 'nc-msg nc-user');
@@ -637,6 +642,7 @@
     function row(label, ctl) { var r = mk('div', 'nd-set-row'); r.append(mk('span', 'nd-set-lbl', label), ctl); set.appendChild(r); return r; }
     row('Agent', agt); row('Model', mdl); var effRow = row('Effort', eff); row('Sign-in', au); var ultRow = row('Ultracode', ult); var autRow = row('Auto mode', aut);
     var lk = mk('button', 'nd-ult', 'colours\u2026'); lk.onclick = function (e) { closeSet(); if (window.AsterisLook) AsterisLook.open([{ kind: 'w', id: id }], e.clientX - 260, e.clientY); }; row('Look', lk);
+    var rs = mk('button', 'nd-ult', 'restart'); rs.title = 'Restart the agent in this worker. The conversation is kept.'; rs.onclick = function () { closeSet(); post_({ type: 'restart', id: id }); }; row('Session', rs);
     set.onmousedown = function (e) { e.stopPropagation(); };
     function closeSet(e) { if (e && (set.contains(e.target) || more.contains(e.target))) return; set.style.display = 'none'; more.classList.remove('on'); document.removeEventListener('mousedown', closeSet, true); }
     more.onmousedown = function (e) { e.stopPropagation(); };
@@ -758,6 +764,11 @@
     if (/You are worker "/.test(body)) return 'Asterris introduced this worker to the canvas: its role, connections and how to message others.';
     if (/self-review|propos(al|e)/i.test(body.slice(0, 600))) return 'Asterris asked this worker to review its own work for repeatable tasks that could become fixed code.';
     if (/APPROVED|approved and is now live/i.test(body)) return 'A routine proposed by this worker was approved.';
+    // name the sender and show how the message starts, so a run of them can be told apart
+    if ((m = /^Message from "([^"]+)"(?: on canvas "([^"]+)")?:\s*([\s\S]*)/.exec(body))) {
+      var said = m[3].split('\n(Reply by writing')[0].replace(/\s+/g, ' ').trim();
+      return 'From ' + m[1] + (m[2] ? ' (canvas ' + m[2] + ')' : '') + ': ' + said.slice(0, 160) + (said.length > 160 ? '\u2026' : '');
+    }
     if (/TO:|from .* \(/.test(body.slice(0, 120)) || /message from/i.test(body.slice(0, 200))) return 'A message from another worker was delivered.';
     var first = (body.split('\n').filter(function (l) { return l.trim(); })[0] || 'automated message').trim();
     return 'Asterris: ' + first.slice(0, 140) + (first.length > 140 ? '\u2026' : '');

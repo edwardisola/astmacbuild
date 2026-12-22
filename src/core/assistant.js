@@ -93,16 +93,17 @@ class Assistant {
     const cv = this.conv(this.core.activeBoard), id = this.pick(), s = this.core.settings;
     return { chat: this.feed(this.core.activeBoard), chatBusy: cv.busy, assistant: { agent: id || '', label: id ? AGENTS[id].label : '', model: this.model(id), auth: id && s.assistantAgent === id ? s.assistantAuth || 'subscription' : 'subscription', media: !!(id && AGENTS[id].headless && AGENTS[id].headless.media), peek: this.canPeek(id) } };
   }
-  // what workers notified the user of, and the user's replies: one list for all canvases, shown in the assistant's history
+  // what workers notified the user of, and the user's replies: stored in one list, each shown only on its own canvas
   note(entry) {
-    const l = this.conv(NOTES).msgs; l.push({ ...entry, at: Date.now() }); if (l.length > 100) l.splice(0, l.length - 100);
+    const l = this.conv(NOTES).msgs, of = (n) => n.board || 'main'; l.push({ ...entry, at: Date.now() });
+    if (l.filter((n) => of(n) === of(entry)).length > 100) l.splice(l.findIndex((n) => of(n) === of(entry)), 1); // a busy canvas doesn't push out another's
     this.core.lastJson = ''; this.persist();
   }
   // a canvas's conversation with the notifications woven in by time. `text` carries who it is from, for windows that only show text
   feed(b) {
-    const mine = this.conv(b).msgs, notes = this.conv(NOTES).msgs; if (!notes.length) return mine.slice(-40);
+    const mine = this.conv(b).msgs, notes = this.conv(NOTES).msgs.filter((n) => (n.board || 'main') === b); if (!notes.length) return mine.slice(-40);
     const shown = notes.map((n) => {
-      const other = n.board !== b && this.core.boards.find((x) => x.id === n.board), who = [n.name, n.machine, other && other.name].filter(Boolean).join(' \u00b7 ');
+      const who = [n.name, n.machine].filter(Boolean).join(' \u00b7 ');
       return { ...n, who, text: n.role === 'user' ? '\u2192 ' + who + ': ' + n.body : who + '\n' + n.body };
     });
     return [...mine, ...shown].sort((x, y) => (x.at || 0) - (y.at || 0)).slice(-60);
@@ -478,7 +479,7 @@ class Assistant {
           const D = { note: [260, 200], figure: [420, 300], browser: [560, 380], data: [480, 300], group: [820, 560], activity: [380, 460], github: [420, 500] }[kind];
           const near = this.worker(a.near); let x = near ? near.m.x + near.m.w + 40 : 80, y = near ? near.m.y : 80, w = D[0], h = D[1];
           const el = { id: uid(), kind, boardId: this.board, title: a.title || kind[0].toUpperCase() + kind.slice(1), x, y, w, h, workerId: near && !['group', 'activity', 'github'].includes(kind) ? near.m.id : null, config: {}, data: a.data || null };
-          if (kind === 'browser') el.config.url = a.url || 'https://www.bing.com';
+          if (kind === 'browser' && a.url) el.config.url = a.url;
           if (kind === 'note' && !el.data) el.data = { text: a.text || '' };
           if (kind === 'activity') el.config.targets = [].concat(a.targets || []).map((t) => this.target(t)).filter(Boolean);
           if (kind === 'github') el.config.targets = [].concat(a.targets || []).map((t) => { const e = this.card(t); return e && e.kind === 'folder' ? e.id : null; }).filter(Boolean); // folder nodes only

@@ -34,7 +34,8 @@ function end(forever, off) {
   back = ring = card = null; document.removeEventListener('keydown', onKey, true); window.removeEventListener('resize', place);
 }
 function onKey(e) {
-  if (!going) return; var k = e.key;
+  if (!going) return; var k = e.key, t = e.target;
+  if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return; // typing in a box (a tab’s name, a message) keeps its keys
   if (k === 'Escape') end(true); else if (k === 'ArrowRight' || k === 'Enter') go(1); else if (k === 'ArrowLeft') go(-1); else return;
   e.preventDefault(); e.stopPropagation();
 }

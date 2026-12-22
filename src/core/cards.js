@@ -45,6 +45,7 @@ class Cards {
         e.config = cfg; return 'save';
       }
       case 'dropFiles': return this.drop(r);
+      case 'pickFile': this.pick(r); return true; // the rail's "Add a file"
       case 'openFile': case 'revealFile': {
         const e = this.core.elements.find((x) => x.id === r.id && x.kind === 'file'), f = e && e.config && (e.config.stored || e.config.originalPath);
         if (f && fs.existsSync(f)) { const { shell } = require('electron'); if (r.type === 'openFile') shell.openPath(f); else shell.showItemInFolder(f); }
@@ -53,6 +54,15 @@ class Cards {
       }
     }
     return false;
+  }
+  // choose files, then add them as if they had been dropped there (which also reaches a canvas on another computer)
+  async pick(r, dialog = require('electron').dialog) {
+    try {
+      const res = await dialog.showOpenDialog({ title: 'Add files to the canvas', properties: ['openFile', 'multiSelections'] });
+      if (res.canceled || !res.filePaths.length) return;
+      const files = res.filePaths.map((p) => { let size = 0; try { size = fs.statSync(p).size; } catch {} return { name: path.basename(p), path: p, size }; });
+      this.core.handle({ type: 'dropFiles', x: r.x, y: r.y, board: r.board, files });
+    } catch (e) { this.core.emit({ type: 'toast', text: 'Could not open the file chooser: ' + e.message }); }
   }
   // r.files: [{ name, mime, size, path? (dropped from disk), data? (base64: pasted screenshots, browser images) }]
   drop(r) {

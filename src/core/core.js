@@ -22,6 +22,7 @@ const { Notify } = require('./notify'); // the Notifications card: who may ping 
 const { mergeStyle } = require('./style');
 const { Instruct } = require('./instruct'); // user instruct cards: context + model/effort for connected workers
 const { Clock } = require('./clock'); // clock cards: after a set time, connected workers redo their last task
+const { Analytics } = require('./analytics'); // anonymous usage counts; off switch in Settings
 const { Importer } = require('./importer');
 const agychat = require('./agychat'); // Antigravity CLI transcripts, for the chat view
 const { Handoff } = require('./handoff'); // which computer runs each canvas; handoff notes, transcripts and takeover
@@ -31,6 +32,11 @@ const { Canvases } = require('./canvases'); // nested canvases: a node that show
 
 const ROOT = process.env.ASTERRIS_HOME || path.join(os.homedir(), '.asterris-main');
 const BUS = path.join(ROOT, 'bus'), STATE = path.join(ROOT, 'state.json');
+// all or nothing: a crash mid-write must not leave half a file
+function writeWhole(file, text) {
+  const tmp = file + '.tmp'; fs.writeFileSync(tmp, text);
+  try { fs.renameSync(tmp, file); } catch { fs.writeFileSync(file, text); } // Windows can refuse the swap while another program has the file open
+}
 // Text pasted from web pages, Word/Docs, PDFs or terminals carries characters a terminal reads as keystrokes or odd line breaks:
 // ANSI escapes (a stray ESC[201~ ends the bracketed paste early and the rest is typed as keys), lone CRs, Unicode line
 // separators, non-breaking / zero-width spaces and control characters. Normalise to plain text before it reaches the agent.
@@ -54,7 +60,7 @@ const inside = (child, parent) => { const c = normP(child), p = normP(parent).re
 const unsafeFolder = (p) => inside(ROOT, p);
 // a path as Claude Code permission rules want it: //c/Users/x on Windows, //Users/x on macOS
 const rulePath = (p) => '/' + path.resolve(p).replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
-const DEF_SETTINGS = { assistantMode: 'busy', assistantReadAlong: true, tabSizePct: 100, titleSizePct: 100, minimiseSizePct: 100, claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : D.userShell(),
+const DEF_SETTINGS = { shareUsage: true, assistantMode: 'busy', assistantReadAlong: true, tabSizePct: 100, titleSizePct: 100, minimiseSizePct: 100, claudeCommand: 'claude', extraClaudeArgs: '', shell: process.platform === 'win32' ? 'powershell.exe' : D.userShell(),
   defaultFolder: os.homedir(), defaultCols: 110, defaultRows: 34, sendIntroPrompt: true, autoReprompt: true, autoTrustFolders: true, restoreLastCanvas: true, autoStartWorker: true, theme: 'dark', showHelp: true, tourDone: false, lowEffortMessages: false, lowEffortOffApplied: true,
   autoSelfReview: false, selfReviewEveryTurns: 6, maxAutoPromptsPerHour: 30,
   enabledAgents: null, agentsSetupDone: false,
@@ -341,7 +347,7 @@ class Worker {
 class Core {
   constructor() {
     this.settings = { ...DEF_SETTINGS }; this.workers = []; this.links = []; this.elements = []; const first = uid().slice(0, 8); this.boards = [{ id: first, name: 'Canvas 1', x: 0, y: 0, z: 1 }];
-    this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.clock = new Clock(this); this.notify = new Notify(this, (title, body, id, from) => this.emit({ type: 'ping', title, body, id, ...from })); this.cloudNotify = new CloudNotify(this, ROOT); this.importer = new Importer(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.canvases = new Canvases(this); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
+    this.analytics = new Analytics(this, ROOT); this.keys = new Keys(ROOT); this.cards = new Cards(this, ROOT); this.telemetry = new Telemetry(this, ROOT); this.instruct = new Instruct(this, ROOT); this.clock = new Clock(this); this.notify = new Notify(this, (title, body, id, from) => this.emit({ type: 'ping', title, body, id, ...from })); this.cloudNotify = new CloudNotify(this, ROOT); this.importer = new Importer(this, ROOT); this.hub = new Hub(this); this.history = new History(this); this.shells = new Shells(this); this.explorer = new Explorer(this); this.renderWatch = new RenderWatch(this); this.code = new Code(this); this.assistant = new Assistant(this, ROOT); this.canvases = new Canvases(this); this.activeBoard = first; this.selected = ''; this.detail = 0; this.log = []; this.listeners = new Set(); this.lastJson = ''; this.chatTurns = new Map();
     this.load(); this.handoff = new Handoff(this, ROOT); this.remote = new Remote(this, ROOT); this.canvasSync = new CanvasSync(this, ROOT); this.rescanAgents();
     // Start workers once PATH matches the user's terminal (apps opened from the macOS Dock don't get it); never wait more than a few seconds.
     const go = () => {
@@ -360,9 +366,19 @@ class Core {
   }
   offState(cb) { const w = this.wrapped && this.wrapped.get(cb); if (w) { this.listeners.delete(w); this.wrapped.delete(cb); } }
   addLog(s) { this.log.push(new Date().toLocaleTimeString() + '  ' + s); if (this.log.length > 200) this.log.shift(); }
+  // state.json, or the copy from the last good start when it is damaged (the damaged one is kept as .corrupt)
+  readState() {
+    const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+    try { const d = read(STATE); try { fs.copyFileSync(STATE, STATE + '.bak'); } catch {} return d; }
+    catch (e) {
+      if (e.code !== 'ENOENT') { try { fs.copyFileSync(STATE, STATE + '.corrupt'); } catch {} this.addLog('state.json could not be read: using the backup'); }
+      else return null; // a first start, or a deliberate reset
+      return read(STATE + '.bak');
+    }
+  }
   load() {
     try {
-      const d = JSON.parse(fs.readFileSync(STATE, 'utf8'));
+      const d = this.readState(); if (!d) throw new Error('no saved state');
       Object.assign(this.settings, d.settings || {}); this.boards = d.boards?.length ? d.boards : this.boards; this.activeBoard = d.activeBoard || this.boards[0].id;
       // full screen used to start at the colour-block zoom. A level you chose there stays your full-screen level; the old default (42) doesn't
       const was = d.settings || {}; if (was.fullScreenZoomPct === undefined && +was.colourBlockZoomPct > 0 && +was.colourBlockZoomPct !== 42) this.settings.fullScreenZoomPct = +was.colourBlockZoomPct;
@@ -373,7 +389,7 @@ class Core {
     } catch {}
     this.migrateAccess();
   }
-  save() { try { fs.writeFileSync(STATE, JSON.stringify({ settings: this.settings, boards: this.boards, activeBoard: this.activeBoard, links: this.links, elements: this.elements, workers: this.workers.map((w) => w.m) }, null, 1)); } catch {} }
+  save() { try { writeWhole(STATE, JSON.stringify({ settings: this.settings, boards: this.boards, activeBoard: this.activeBoard, links: this.links, elements: this.elements, workers: this.workers.map((w) => w.m) }, null, 1)); } catch {} }
   find(id) { return this.workers.find((w) => w.m.id === id); }
   // ---- folder access ----
   // The folders a worker may use: folder nodes connected to it (or to a group it is in), each read & write ("rw") or read only ("r").
@@ -698,7 +714,8 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     for (const w of this.workers) {
       const dir = path.join(w.busDir, 'figures'); let files; try { files = fs.readdirSync(dir); } catch { continue; }
       const mine = this.elements.filter((e) => e.workerId === w.m.id);
-      try { fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify(mine.map((e) => ({ id: e.id, kind: e.kind, title: e.title, config: e.config, data: e.data })), null, 1)); } catch {}
+      const index = path.join(dir, 'index.json'), text = JSON.stringify(mine.map((e) => ({ id: e.id, kind: e.kind, title: e.title, config: e.config, data: e.data })), null, 1);
+      if (text !== w.indexText || !files.includes('index.json')) { try { writeWhole(index, text); w.indexText = text; } catch {} } // only when it changed: this runs on every tick
       for (const f of files) {
         if (!f.endsWith('.json') || f === 'index.json' || f.startsWith('.')) continue; const fp = path.join(dir, f); let o, raw;
         try { raw = fs.readFileSync(fp, 'utf8'); } catch { continue; }
@@ -793,7 +810,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     if (this.renderWatch.handle(r)) return; // a worker's card rendered blank: re-prompt that worker
     if (this.code.handle(r)) return; // code editor nodes: open / save / reload
     { const mr = this.importer.handle(r); if (mr) { if (mr === 'save') { this.save(); this.tick(); } return; } } // notes from another tool (UI only)
-    if (this.clock.handle(r)) { this.tick(); return; } // a clock card's start / stop / time (UI only)
+    if (this.clock.handle(r)) { if (r.op === 'start') this.analytics.used('clock_set'); this.tick(); return; } // a clock card's start / stop / time (UI only)
     { const ir = this.instruct.handle(r); if (ir) { if (ir === 'save') { this.save(); this.tick(); } return; } } // instruct card edits (UI only)
     { const cr = this.cards.handle(r); if (cr) { if (cr === 'save') { this.save(); this.tick(); } return; } } // file drops, figure freeze, open/reveal
     if (r.type === 'chatOlder') { // the chat was scrolled to the top: send the turns before `before` (UI only)
@@ -808,7 +825,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
     if (this.canvases.handle(r)) { this.save(); this.tick(); return; }
     switch (r.type) {
       case 'select': if (W()) this.selected = r.id; break;
-      case 'newWorker': { if (r.agent && AGENTS[r.agent] && !r.keepDefault) this.settings.defaultAgent = r.agent; const w = this.addWorker(r.x ?? 0, r.y ?? 0, r.cwd || undefined, r.agent); this.selected = w.m.id; budget.apply(this, [w]); break; }
+      case 'newWorker': { if (r.agent && AGENTS[r.agent] && !r.keepDefault) this.settings.defaultAgent = r.agent; const w = this.addWorker(r.x ?? 0, r.y ?? 0, r.cwd || undefined, r.agent); this.selected = w.m.id; budget.apply(this, [w]); this.analytics.used('worker_added'); break; }
       case 'rescanAgents': this.rescanAgents(); return;
       case 'installAgent': this.installAgent(r.id); return;
       case 'assistantAgent': { // which agent CLI (and model / sign-in) the canvas assistant uses
@@ -829,7 +846,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
       case 'setApiKey': { const err = this.keys.set(r.provider, r.key); this.listeners.forEach((cb) => cb({ type: 'toast', text: err || (r.key ? 'API key saved (encrypted on this computer)' : 'API key removed') })); this.lastJson = ''; this.tick(); return; }
       case 'closeWorker': { const w = W(); if (w) { w.stop(); this.workers = this.workers.filter((x) => x !== w); this.links = this.links.filter((l) => l.from !== r.id && l.to !== r.id); } break; } // folder nodes keep the id so undo restores the access
       case 'rename': if (W() && String(r.name || '').trim()) W().m.name = r.name.trim(); break;
-      case 'input': W()?.input(r.data); break;
+      case 'input': W()?.input(r.data); return; // a keystroke changes nothing to save; the terminal's own stream echoes it
       case 'voice': { // voice typing in the CLI itself (agents.js `voice`): it records and writes into its own prompt; hold queued messages back meanwhile, so none lands mid-sentence
         const w = W(), vc = w && AGENTS[w.m.agent] && AGENTS[w.m.agent].voice; if (!vc) break;
         w.voiceUntil = r.hold ? Date.now() + 5 * 60000 : 0;
@@ -876,7 +893,12 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
       }
       case 'choose': if (W()) this.pick(W(), +r.index); break;
       case 'sendNow': { // the user's queued message is waiting for the worker to look idle: type it in right now anyway
-        const w = W(), i = w ? w.queue.findIndex((q) => q.kind === 'user') : -1; if (i < 0 || !w.pty) break;
+        const w = W(), i = w ? w.queue.findIndex((q) => q.kind === 'user') : -1; if (!w) break;
+        // never fail silently: say why nothing was typed
+        if (!w.pty) { this.toast(`${w.m.name} isn't running on this computer, so the message can't be sent from here.`); break; }
+        if (i < 0) { this.toast(`Nothing of yours is waiting for ${w.m.name}: it was already sent (the chat catches up in a moment).`); break; }
+        // Enter on an open menu would accept its highlighted answer, and at a shell prompt the text would run as commands
+        if (w.state === 'Shell' || this.dialog(w.screenText(), false)) { this.toast(w.state === 'Shell' ? `${w.m.name}'s agent isn't running, so the message stays queued.` : `${w.m.name} has a question open. Answer it first; your message stays queued.`); break; }
         const q = w.queue.splice(i, 1)[0]; w.sendPrompt(q.text); this.hub.onSent(w, q); w.state = 'Busy'; this.addLog(`${w.m.name}: sent a queued message on request`); break;
       }
       case 'link': if (r.from !== r.to && this.find(r.from) && this.find(r.to)) { // linked workers are colleagues: no direction, no hierarchy
@@ -895,7 +917,7 @@ Folder access is set by the user on the canvas. ${list.length ? 'You may use the
       case 'setView': if (W() && ['light', 'medium', 'full'].includes(r.view)) { W().m.view = r.view; this.save(); } break;
       case 'chatPeek': this.assistant.peek(r.text, this.boards.some((b) => b.id === r.board) ? r.board : this.activeBoard, r.reqId); return; // nothing changes: no save
       case 'chatDirect': this.assistant.direct(r.worker, r.text, this.boards.some((b) => b.id === r.board) ? r.board : this.activeBoard, r.files); break;
-      case 'chatSend': this.assistant.send(r.text, this.boards.some((b) => b.id === r.board) ? r.board : this.activeBoard, r.files); break;
+      case 'chatSend': this.analytics.used('assistant_used'); this.assistant.send(r.text, this.boards.some((b) => b.id === r.board) ? r.board : this.activeBoard, r.files); break;
       case 'detail': this.detail = Math.min(3, Math.max(0, +r.level || 0)); break;
       case 'boardSwitch': { const b = this.boards.find((x) => x.id === r.id); if (b) { delete b.closed; this.activeBoard = r.id; } break; } // opening a closed canvas puts its tab back
       case 'boardClose': { // closing a tab only hides it from the tab bar; the canvas stays in "All canvases"

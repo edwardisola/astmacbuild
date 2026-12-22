@@ -15,6 +15,6 @@ var box = null, timer = 0;
 window.AsterisToast = function (text) {
   if (!box) { box = document.createElement('div'); box.className = 'as-toast'; document.body.appendChild(box); }
   box.textContent = text; box.classList.add('on'); clearTimeout(timer);
-  timer = setTimeout(function () { box.classList.remove('on'); }, 1600);
+  timer = setTimeout(function () { box.classList.remove('on'); }, Math.min(7000, 1600 + 45 * String(text).length)); // longer messages stay up long enough to read
 };
 })();

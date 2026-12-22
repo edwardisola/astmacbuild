@@ -1,6 +1,6 @@
 (function(){
 'use strict';
-var io=null,seen={},root,list,think,input,chips,chipBox,toggle,peek,built=false,open=false,lastSig='',pickSig='',
+var shownBoard='main',io=null,seen={},root,list,think,input,chips,chipBox,toggle,peek,built=false,open=false,lastSig='',pickSig='',
     SUGGEST=['Add a chart for Worker 1','Open a browser','Switch to dusk theme'];
 var ASK='Ask the assistant\u2026  (paste photos or documents, @ to reference a card)';
 function mk(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e;}
@@ -316,7 +316,9 @@ window.AsterisChat={visible:vis,setVisible:setVisible,toggle:function(){if(root)
   try{
     if(!built||!root||!root.isConnected)built=build();
     if(!built)return;
-    var msgs=(state&&state.chat)||[],busy=!!(state&&state.chatBusy);
+    var at=(state&&state.activeBoard)||'main',msgs=((state&&state.chat)||[]).filter(function(m){return !m.board||m.board===at;}),busy=!!(state&&state.chatBusy);
+    if(at!==shownBoard){ // another canvas: nothing from the last one stays on the bar
+      shownBoard=at;lastSig='';clearPeek();if(replyTo&&(replyTo.board||'main')!==at)setReply(null);}
     if(state)fillPick(state);
     var sig=JSON.stringify(msgs);
     if(sig!==lastSig){

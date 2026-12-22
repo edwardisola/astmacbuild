@@ -40,13 +40,14 @@ function paint(c, el) {
 }
 if (window.chrome && chrome.webview && chrome.webview.addEventListener) chrome.webview.addEventListener('message', function (e) {
   var d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; if (!d || d.type !== 'ping') return;
-  if (window.AsterisToast) AsterisToast(d.title + ': ' + d.body);
+  var here = !d.board || !window.AsterisBoard || d.board === AsterisBoard(), cv = !here && ((window.AsterisFull && AsterisFull.boards) || []).filter(function (b) { return b.id === d.board; })[0];
+  if (here && window.AsterisToast) AsterisToast(d.title + ': ' + d.body);
   try {
-    var x = new Notification(d.title, { body: d.body });
+    var x = new Notification(d.title + (cv ? ' \u00b7 ' + cv.name : ''), { body: d.body }); // the other canvas is named
     x.onclick = function () {
       window.focus(); if (window.AsterisFullscreen) AsterisFullscreen.close();
       var t = document.querySelector('.tab[data-t=canvas]'); if (t) t.click();
-      if (d.wid && window.AsterisChat) { AsterisChat.reply({ wid: d.wid, name: d.name, board: d.board }); return; } // the history, ready to answer
+      if (d.wid && window.AsterisChat) { if (d.board && window.AsterisBoard && d.board !== AsterisBoard()) post_({ type: 'boardSwitch', id: d.board }); AsterisChat.reply({ wid: d.wid, name: d.name, board: d.board }); return; } // the history, ready to answer
       var card = document.querySelector('.cv-card[data-id="' + d.id + '"]'); if (card && window.AsterisHotkeys) AsterisHotkeys.show(card);
     };
   } catch (err) { if (window.console) console.error('notification', err); }

@@ -169,7 +169,7 @@ function addElement(kind){
 function create(kind,x,y){
   var d=DIMS[kind];
   var el={id:uid(),kind:kind,title:d[2],x:x,y:y,w:d[0],h:d[1],workerId:null,config:{},data:null};
-  if(kind==='browser')el.config={url:'https://www.bing.com'};
+  if(kind==='browser')setTimeout(function(){var c=cards[el.id],i=c&&c.body.querySelector('input');if(i)i.focus();},60); // starts empty: search sites refuse to show inside a card
   if(kind==='note')el.data={text:''};
   if(kind==='activity'||kind==='github'||kind==='diff')el.config={targets:[]};
   if(kind==='folder'){el.config={path:'',targets:[],modes:{}};setTimeout(function(){if(window.AsterisFolder)AsterisFolder.open(function(p){if(p)post_({type:'folderPath',id:el.id,path:p});},{folderOnly:true});},60);}
@@ -364,7 +364,7 @@ function buildBrowser(c,el){
     var e=local[el.id];if(e){e.config=Object.assign({},e.config,{url:u});upsert(e);}if(c.frame)showFrame(c,u);post_({type:'browserNav',id:el.id,url:u});}
   inp.onkeydown=function(e){e.stopPropagation();if(e.key==='Enter')nav();};go.onclick=nav;
   var rl=mk('button','cv-del','↻');rl.title='Reload';rl.onclick=function(){if(c.frame&&c.frame.src)c.frame.src=c.frame.src;};
-  var ext=mk('button','cv-del','↗');ext.title='Open in a new tab';ext.onclick=function(){if(c.frame&&c.frame.src)window.open(c.frame.src,'_blank');};
+  var ext=mk('button','cv-del','↗');ext.title='Open in a new tab';ext.onclick=function(){var u=(c.frame&&c.frame.getAttribute('src'))||inp.value.trim();if(u)window.open(u,'_blank');};
   addr.append(inp,go,rl,ext);
   // the page itself: an iframe (local files are served by the Asterris server on web, loaded directly in the desktop app)
   var fr=mk('iframe','cv-frame');fr.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-pointer-lock');
@@ -515,7 +515,10 @@ function chartHTML(d,w,h,type,cfg){
   o+='<line class="ax" x1="'+L+'" x2="'+L+'" y1="'+T+'" y2="'+(T+ph)+'"/><line class="ax" x1="'+L+'" x2="'+(w-R)+'" y1="'+(T+ph)+'" y2="'+(T+ph)+'"/>';
   var every=Math.max(1,Math.ceil(n/Math.max(2,Math.floor(pw/50))));
   if(X)X.ticks.forEach(function(t){var x=L+(t-xmin)/((xmax-xmin)||1)*pw;o+='<text x="'+x+'" y="'+(T+ph+12)+'" text-anchor="middle">'+fmt(t)+'</text>';});
-  else for(var i=0;i<n;i+=every)o+='<text x="'+px(i)+'" y="'+(T+ph+12)+'" text-anchor="middle">'+esc(labels[i]!=null?labels[i]:i+1)+'</text>';
+  else{var fit=Math.max(3,Math.floor(pw/Math.ceil(n/every)/5.8)); // characters a label gets before it runs into the next one
+    for(var i=0;i<n;i+=every){var lb=String(labels[i]!=null?labels[i]:i+1);if(lb.length>fit)lb=lb.slice(0,fit-1)+'…';
+      var lx=px(i),half=lb.length*2.9,an=lx+half>w?'end':lx<half?'start':'middle'; // keep the outermost labels inside the card
+      o+='<text x="'+(an==='end'?w-2:an==='start'?2:lx)+'" y="'+(T+ph+12)+'" text-anchor="'+an+'">'+esc(lb)+'</text>';}}
   var bw=type==='bar'?Math.max(2,pw/n/((stacked?1:ser.length)+0.6)):0,zero=py(Math.max(Y.lo,Math.min(0,Y.hi)));
   ser.forEach(function(s,si){
     var col=colOf(si),pts=[];
@@ -560,6 +563,7 @@ window.AsterisZoom=function(){return zoom;};
 window.AsterisView={get:function(){return {x:pan.x,y:pan.y,z:zoom};},set:function(x,y,z,free){var m=maxZoom();if(!free&&z>m){if(view){var hw=view.clientWidth/2,hh=view.clientHeight/2;x=hw-(hw-x)/z*m;y=hh-(hh-y)/z*m;}z=m;}pan.x=x;pan.y=y;zoom=z;if(world)applyPan();}};
 window.AsterisToWorld=function(cx,cy){var r=view.getBoundingClientRect();return {x:(cx-r.left-pan.x)/zoom,y:(cy-r.top-pan.y)/zoom};};
 window.AsterisAdd=addElement;
+window.AsterisAddAt=function(kind,x,y){cancelPlace();if(DIMS[kind])create(kind,Math.round(x),Math.round(y));}; // the right-click menu already knows where
 window.AsterisCanvas={render:function(state){
   try{
     if(!built||!view||!view.isConnected)built=build();

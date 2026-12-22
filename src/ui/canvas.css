@@ -89,7 +89,7 @@
 .nd-foot{padding:0 8px 6px}.nd-foot button{font-size:11px;padding:2px 8px}
 .nd-handle{position:absolute;right:-7px;top:50%;width:14px;height:14px;margin-top:-7px;border-radius:50%;background:var(--accent);border:2px solid var(--bg);cursor:crosshair}
 #m-canvas{position:relative}
-.nd-menu{position:fixed;z-index:9999;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px;min-width:170px;box-shadow:0 6px 20px rgba(0,0,0,.35)}.nd-mi{padding:6px 10px;border-radius:5px;cursor:pointer;color:var(--text)}.nd-mi:hover{background:var(--bg)}
+.nd-menu{position:fixed;z-index:9999;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px;min-width:170px;box-shadow:0 6px 20px rgba(0,0,0,.35)}.nd-mi{padding:6px 10px;border-radius:5px;cursor:pointer;color:var(--text)}.nd-mi:hover{background:var(--bg)}.nd-ic{display:inline-block;width:1.6em;text-align:center;margin-right:4px}.nd-sep{height:1px;background:var(--line);margin:4px 6px}.nd-mi.danger{color:#e5534b}
 .nd-marq{position:fixed;z-index:9998;border:1px dashed var(--accent);background:rgba(127,127,255,.12);pointer-events:none}.nd.multi,.cv-card.multi{outline:2px dashed var(--accent);outline-offset:2px}.nd-mh{padding:4px 10px;font-size:11px;color:var(--dim)}.nd-sw{display:flex;align-items:center;gap:6px;padding:6px 10px}.nd-mlabel{font-size:12px;color:var(--dim);margin-right:2px}.nd-swatch{width:16px;height:16px;border-radius:50%;cursor:pointer;border:2px solid var(--panel)}.nd-swatch:hover{border-color:var(--text)}
 .cv-bind{display:none!important}.nd-link.bind{stroke-dasharray:2 5;stroke-width:2.5;stroke:var(--ok)}.nd-handle.el{right:-7px;top:50%;background:var(--ok)}
 
@@ -459,6 +459,10 @@ button.p,.ch-in button,.nd-in button{background:var(--accent);border-color:var(-
 #rail .rg:last-of-type{margin-bottom:2px}
 #rail .rb.on{box-shadow:inset 2px 0 0 var(--accent)}
 #rail .rsep+.rg{margin-top:0}
+/* short windows: tighten the left bar so Settings and the account stay on screen */
+@media (max-height:820px){#rail{padding-top:4px;padding-bottom:4px}#rail .rg{gap:0}#rail .rb{height:30px}#rail .rsep{margin:4px}}
+@media (max-height:680px){#rail .rb{height:25px}#rail .rb svg{width:17px;height:17px}#rail .rsep{margin:2px 4px}}
+@media (max-height:640px){#rail{overflow-y:auto;scrollbar-width:none}#rail>*{flex-shrink:0}}
 
 /* settings page */
 #m-settings .pad{padding:28px 32px 150px} /* the last row scrolls clear of the floating assistant bar */
@@ -1219,9 +1223,11 @@ button.lk-sw.none{background:linear-gradient(135deg,transparent 45%,var(--bad) 4
 .ch-c.new,.ch-r-intent.new,.ch-to.new{animation:ch-pop .16s ease-out}
 .cdock.reading .ch-sheet .ch-chips{display:none}
 /* clock card (clock.js): countdown, the time to set, start / stop, repeat and who it tells */
-.ck{display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:8px;height:100%;padding:10px 12px;box-sizing:border-box;overflow:auto;text-align:center}
+.ck{display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:3px;height:100%;padding:4px 6px;box-sizing:border-box;overflow:auto;text-align:center}
 .ck>*{flex:none}
-.ck-time{font:600 38px/1.1 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--text)}
+.ck-msg{width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;font:inherit;font-size:12px;padding:2px 6px}
+.ck-btns button.ck-fire.main{background:var(--accent);border-color:var(--accent);color:#fff;padding:6px 26px}
+.ck-time{font:600 30px/1 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--text)}
 .ck.run .ck-time{color:var(--accent)}
 .ck-status{font-size:12px;color:var(--dim)}
 .ck-status.wait{color:var(--warn)}
@@ -1229,15 +1235,37 @@ button.lk-sw.none{background:linear-gradient(135deg,transparent 45%,var(--bad) 4
 .ck-set label{display:flex;align-items:center;gap:3px;font-size:11px;color:var(--dim)}
 .ck-set input{width:48px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;font:inherit;font-size:13px;padding:3px 4px;text-align:right}
 .ck-set input:disabled{opacity:.5}
-.ck-btns{display:flex;gap:8px;align-items:center}
-.ck-btns button{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;font:inherit;font-size:12px;padding:4px 14px;cursor:pointer}
+.ck-btns{display:flex;gap:4px;align-items:center;white-space:nowrap}
+.ck-btns button{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;font:inherit;font-size:12px;padding:4px 7px;cursor:pointer}
 .ck-btns button:hover{border-color:var(--accent)}
 .ck-btns button.ck-go{background:var(--accent);border-color:var(--accent);color:#fff}
-.ck-rep{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text);cursor:pointer}
+.ck-rep{display:flex;align-items:center;gap:3px;font-size:12px;color:var(--text);cursor:pointer}.ck-rep input{margin:0}
+.ck-btns button:disabled{opacity:.5;cursor:default}
+.ck-mode{display:flex;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.ck-mode button{background:var(--bg);color:var(--dim);border:0;font:inherit;font-size:12px;padding:2px 12px;cursor:pointer}
+.ck-mode button.sel{background:var(--accent);color:#fff}
+.ck-times{display:flex;flex-wrap:wrap;justify-content:center;align-content:flex-start;gap:3px;max-width:100%;max-height:44px;overflow:auto}
+.ck-times:empty{display:none!important}
+.ck-chip{display:inline-flex;align-items:center;gap:1px;border:1px solid var(--line);border-radius:4px;padding:0 1px 0 5px;font-size:11.5px;font-variant-numeric:tabular-nums;color:var(--text)}
+.ck-chip button{background:none;border:0;color:var(--dim);font:inherit;font-size:14px;line-height:1.2;padding:0 2px;cursor:pointer}
+.ck-chip button:hover{color:var(--text)}
+.ck-add{display:flex;gap:6px}
+.ck-add input{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;font:inherit;font-size:13px;padding:2px 4px;color-scheme:light dark}
+.ck-add button{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;font:inherit;font-size:12px;padding:2px 10px;cursor:pointer}
+.ck-add button:hover{border-color:var(--accent)}
 .ck-to{font-size:11px;color:var(--dim);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fs-card.k-clock .ck{gap:16px}.fs-card.k-clock .ck-time{font-size:96px}
+.fs-card.k-clock .ck{gap:16px}.fs-card.k-clock .ck-time{font-size:96px}.fs-card.k-clock .ck-msg{max-width:520px}.fs-card.k-clock .ck-times{max-height:none}
 /* the assistant's Away / Busy / Work switch, at the top of its menu */
 .ch-menu .ch-modes{display:flex;gap:4px;padding:2px 8px 4px}
 .ch-menu .ch-modes button{flex:1;width:auto;text-align:center;padding:6px 8px;border:1px solid var(--line);border-radius:6px}
 .ch-menu .ch-modes button.sel{background:var(--accent);border-color:var(--accent);color:#fff}
 .ch-menu .ch-mode-about{max-width:230px;padding:0 12px 4px;color:var(--dim);font-size:11.5px;line-height:1.35}
+
+/* app zoom (zoom.js): top right, under the tab bar */
+.az{position:fixed;top:60px;right:12px;z-index:2147483647;display:flex;align-items:center;gap:4px;padding:4px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.35);font-size:12px}
+.az[hidden]{display:none}
+.az button{min-width:24px;height:24px;padding:0 6px;border:0;border-radius:3px;background:none;color:inherit;font:inherit;font-size:13px;cursor:pointer}
+.az button:hover:not(:disabled){background:var(--line)}
+.az button:disabled{opacity:.35;cursor:default}
+.az .az-reset{font-size:12px}
+.az span{min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
